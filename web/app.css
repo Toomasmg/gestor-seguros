@@ -460,6 +460,8 @@ dialog.modal.wide[open] { width: min(700px, 94vw); }
 .modal h2 { margin-bottom: 8px; font: 600 22px var(--serif); color: var(--paper); }
 .modal p { color: var(--muted); }
 .modal .field { margin-top: 18px; }
+#rv-dur { display: flex; flex-wrap: wrap; }
+#rv-dur button { flex: 1 0 auto; justify-content: center; padding: 0 10px; white-space: nowrap; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
 @media (prefers-reduced-motion: no-preference) {
   dialog.drawer[open] { animation: slide-in .2s ease-out; }
