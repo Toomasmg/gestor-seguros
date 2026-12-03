@@ -1093,6 +1093,8 @@ function secProg() {
     <div class="cfg-card"><h4>Actualizaciones</h4>
       <p class="sub">Con internet, el programa avisa solo cuando hay una versión nueva. Tus datos nunca se tocan al actualizar.</p>
       <div class="cfg-row" style="margin-top:0"><span>Versión instalada: <b>${esc(S.version)}</b></span><button type="button" class="btn" id="cfg-upd">Buscar actualizaciones</button></div>
+      <p class="sub" id="cfg-upd-msg" role="status"></p>
+      <button type="button" class="btn solid" id="cfg-upd-go" hidden>Actualizar ahora</button>
     </div>
     <div class="cfg-card"><h4>WhatsApp</h4>
       <div class="cfg-row" style="margin-top:0"><label for="cfg-pais">Código de país</label><input id="cfg-pais" class="cfg-num" type="text" inputmode="numeric" value="${esc(c.codigo_pais)}" maxlength="4"><span class="sub">(Argentina: 54)</span></div>
@@ -1298,6 +1300,7 @@ function eventosConfig() {
       return;
     }
     if (e.target.closest('#cfg-upd')) { buscarActualizacion(); }
+    if (e.target.closest('#cfg-upd-go')) { actualizar(); }
   });
   // renovar y WhatsApp
   $('#fi-renovar').addEventListener('click', () => abrirRenovar(S.fichaId));
@@ -1335,19 +1338,27 @@ async function actualizar() {
     ok: 'Actualizar ahora',
   });
   if (!ok) return;
-  say('ok', 'Descargando la actualización… no cierres el programa.', 180000);
-  try { const r = await api('/api/update/apply', {}); say('ok', r.mensaje, 60000); } catch (e) { falla(e); }
+  avisarUpdate('ok', 'Descargando la actualización… no cierres el programa.', 180000);
+  try { const r = await api('/api/update/apply', {}); avisarUpdate('ok', r.mensaje, 60000); } catch (e) { avisarUpdate('warn', e.message); }
+}
+// La barra de mensajes queda tapada por la ventana de Configuración: el aviso se repite adentro.
+function avisarUpdate(tipo, texto, ms) {
+  say(tipo, texto, ms);
+  const m = $('#cfg-upd-msg');
+  if (!m) return;
+  m.textContent = texto;
+  $('#cfg-upd-go').hidden = !(S.update && S.update.disponible);
 }
 async function buscarActualizacion() {
-  say('ok', 'Buscando actualizaciones…', 20000);
+  avisarUpdate('ok', 'Buscando actualizaciones…', 20000);
   try {
     const r = await api('/api/update/check', {});
     S.update = r.update;
     renderUpdate();
-    if (r.update.disponible) say('ok', `Hay una versión nueva: ${r.update.version}. Usá el botón de arriba para instalarla.`);
-    else if (r.update.error) say('warn', 'No se pudo comprobar (¿sin internet?). El programa sigue funcionando igual.');
-    else say('ok', 'Ya tenés la última versión.');
-  } catch (e) { falla(e); }
+    if (r.update.disponible) avisarUpdate('ok', `Hay una versión nueva: ${r.update.version}.`);
+    else if (r.update.error) avisarUpdate('warn', `No se pudo comprobar (${r.update.error}). El programa sigue funcionando igual.`);
+    else avisarUpdate('ok', 'Ya tenés la última versión.');
+  } catch (e) { avisarUpdate('warn', e.message); }
 }
 
 /* ---------- Compañías ---------- */
