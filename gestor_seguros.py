@@ -58,7 +58,7 @@ def resolver_db():
 
 
 DB_PATH = resolver_db()
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 REPO = "Toomasmg/gestor-seguros"
 UPDATE = {"comprobado": False, "disponible": False, "version": "", "url": "", "sha": "", "tam": 0, "notas": "", "error": ""}
 VENTANA = None
@@ -1302,7 +1302,7 @@ def abrir_ventana(url):
         return None
     perfil = os.path.join(os.environ.get("LOCALAPPDATA", APP_DIR), "GestorSeguros", "perfil")
     os.makedirs(perfil, exist_ok=True)
-    args = [exe, f"--app={url}", f"--user-data-dir={perfil}", "--window-size=1480,900",
+    args = [exe, f"--app={url}", f"--user-data-dir={perfil}", "--start-maximized",
             "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
             "--disable-features=Translate,msEdgeShopping,msEdgeEnhanceImages"]
     return subprocess.Popen(args)
