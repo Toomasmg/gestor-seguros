@@ -29,6 +29,8 @@ const COLS = [
   { k: 'celular', t: 'Celular' },
   { k: 'vig_inicio', t: 'Inicio de vigencia' },
   { k: 'mios', t: 'MIOS' },
+  { k: 'dni', t: 'DNI' },
+  { k: 'nacimiento', t: 'Nacimiento' },
 ];
 const VENC_COLS = [
   { k: 'estado', t: 'Estado' },
@@ -53,7 +55,7 @@ const ANUL_COLS = [
   { k: 'anulada_el', t: 'Anulada el' },
   { k: 'motivo_anulacion', t: 'Motivo' },
 ];
-const POR_DEFECTO_OCULTAS = ['vig_inicio'];          // se pueden mostrar desde «Más opciones»
+const POR_DEFECTO_OCULTAS = ['vig_inicio', 'dni', 'nacimiento'];          // se pueden mostrar desde «Más opciones»
 const AUTO_SI_HAY_DATOS = ['email', 'celular', 'mios'];
 const GRUPOS_CERRADOS = new Set(['b:90', 'b:mas']);
 
@@ -197,7 +199,7 @@ const normEsp = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]
 /* Todo lo que se puede buscar de una póliza, en minúsculas y sin acentos. Incluye el celular en formato WhatsApp. */
 function armarBlob(p) {
   const tel = p.celular ? numeroWA(p.celular).num : '';
-  const b = normEsp([p.asegurado, p.trato, p.patente, p.nro_poliza, p.tipo, p.marca, p.modelo, p.compania, p.email, p.celular, tel].join(' '));
+  const b = normEsp([p.asegurado, p.trato, p.patente, p.nro_poliza, p.tipo, p.marca, p.modelo, p.compania, p.email, p.celular, tel, p.dni, p.dni ? fmtDNI(p.dni) : '', p.nacimiento ? fmtFecha(p.nacimiento) : ''].join(' '));
   return `${b} ${b.replace(/ /g, '')}`;                 // con y sin espacios: «AB 123 CD» y «AB123CD» encuentran lo mismo
 }
 /* Cada palabra buscada tiene que aparecer en algún dato, en cualquier orden («Gómez María» = «María Gómez»). */
@@ -206,6 +208,15 @@ const claveCliente = (p) => normEsp(p.asegurado).split(' ').filter(Boolean).sort
 const otrasDelCliente = (p) => { const k = claveCliente(p); return k ? S.todas.filter((x) => x.id !== p.id && claveCliente(x) === k) : []; };
 
 /* ---------- Datos derivados ---------- */
+const fmtDNI = (d) => (/^\d{7,8}$/.test(d) ? d.replace(/\B(?=(\d{3})+$)/g, '.') : d);   // 30123456 → 30.123.456
+function edadDe(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+  if (!m) return null;
+  const h = hoy(), mes = h.getMonth() + 1;
+  let e = h.getFullYear() - Number(m[1]);
+  if (mes < Number(m[2]) || (mes === Number(m[2]) && h.getDate() < Number(m[3]))) e--;
+  return e >= 0 && e < 130 ? e : null;
+}
 const cmp = (a, b) => String(a ?? '').localeCompare(String(b ?? ''), 'es', { numeric: true, sensitivity: 'base' });
 const contar = () => {
   const c = { vigente: 0, porvencer: 0, vencida: 0, sin: 0, prox30: 0 };
@@ -306,6 +317,8 @@ function celda(p, k) {
     case 'mios': return p.mios ? `<span class="tag">${esc(p.mios)}</span>` : vacio;
     case 'nro_poliza': return p.nro_poliza ? `<span class="num">${esc(p.nro_poliza)}</span>` : vacio;
     case 'celular': return p.celular ? `<span class="num">${esc(p.celular)}</span>` : vacio;
+    case 'dni': return p.dni ? `<span class="num">${esc(fmtDNI(p.dni))}</span>` : vacio;
+    case 'nacimiento': return p.nacimiento ? `<span class="num">${fmtFecha(p.nacimiento)}</span>` : vacio;
     case 'anulada_el': return p.anulada_el ? `<span class="num">${fmtFecha(p.anulada_el)}</span>` : vacio;
     case 'motivo_anulacion': return p.motivo_anulacion ? esc(p.motivo_anulacion) : vacio;
     case 'contacto': { const v = p.celular || p.email; return v ? esc(v) : vacio; }
@@ -570,6 +583,8 @@ function abrirFicha(id) {
       ${an ? `<section class="fi-sec"><h3>Anulación</h3><dl class="fi-grid">${f('Anulada el', fmtFecha(p.anulada_el), 'mono')}${f('Motivo', esc(p.motivo_anulacion))}</dl></section>` : ''}
       <section class="fi-sec"><h3>Vehículo</h3><dl class="fi-grid cuatro">
         ${f('Patente', p.patente && `<span class="plate">${esc(p.patente)}</span>`)}${f('Tipo', esc(p.tipo))}${f('Marca', esc(p.marca))}${f('Modelo', esc(p.modelo))}</dl></section>
+      <section class="fi-sec"><h3>Datos personales</h3><dl class="fi-grid">
+        ${f('DNI', p.dni && esc(fmtDNI(p.dni)), 'mono')}${f('Fecha de nacimiento', p.nacimiento && `${fmtFecha(p.nacimiento)}${edadDe(p.nacimiento) != null ? ` <span class="muted">· ${edadDe(p.nacimiento)} años</span>` : ''}`, 'mono')}</dl></section>
       <section class="fi-sec"><h3>Contacto</h3><dl class="fi-grid">
         ${celularFicha(p)}${f('E-mail', mail)}${p.trato ? f('Nombre para saludar', esc(p.trato)) : ''}</dl></section>
       <section class="fi-sec"><h3>Cobertura</h3><dl class="fi-grid">
@@ -603,7 +618,7 @@ function abrirFicha(id) {
 }
 
 /* ---------- Formulario ---------- */
-const CAMPOS_FORM = ['nro_poliza', 'asegurado', 'patente', 'tipo', 'marca', 'modelo', 'email', 'celular', 'compania', 'vig_inicio', 'vig_fin', 'mios', 'trato'];
+const CAMPOS_FORM = ['nro_poliza', 'asegurado', 'patente', 'tipo', 'marca', 'modelo', 'email', 'celular', 'compania', 'vig_inicio', 'vig_fin', 'mios', 'trato', 'dni', 'nacimiento'];
 const nombre = (p) => (p && p.asegurado) || '(sin nombre)';
 const FM = () => $('#form').elements;
 let formInicial = '';
@@ -626,6 +641,8 @@ function validarCampo(k) {
   const el = FM()[k];
   const v = el.value.trim();
   if (k === 'email') setAviso(k, v && !el.checkValidity() ? 'Parece incompleto, pero se guarda igual.' : '');
+  if (k === 'dni') { const n = v.replace(/\D/g, ''); setAviso(k, v && (n.length < 7 || n.length > 9) ? 'Un DNI suele tener 7 u 8 números. Se guarda igual.' : ''); }
+  if (k === 'nacimiento') setAviso(k, v && (v > toISO(hoy()) || v < '1900-01-01') ? 'Revisá la fecha: parece incorrecta. Se guarda igual.' : '');
   if (k === 'vig_fin' || k === 'vig_inicio') {
     const a = FM().vig_inicio.value, b = FM().vig_fin.value;
     setAviso('vig_fin', a && b && b < a ? 'Ojo: el fin es anterior al inicio. Se guarda igual.' : '');

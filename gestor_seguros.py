@@ -33,7 +33,7 @@ STATIC = {"/app.css": "text/css; charset=utf-8", "/app.js": "text/javascript; ch
           "/logo-s.png": "image/png", "/logo-texto.png": "image/png"}
 
 CAMPOS = ["nro_poliza", "asegurado", "patente", "tipo", "marca", "modelo", "email", "celular",
-          "compania", "vig_inicio", "vig_fin", "mios", "trato"]
+          "compania", "vig_inicio", "vig_fin", "mios", "trato", "dni", "nacimiento"]
 
 
 def resolver_db():
@@ -58,7 +58,7 @@ def resolver_db():
 
 
 DB_PATH = resolver_db()
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.6.0"
 REPO = "Toomasmg/gestor-seguros"
 UPDATE = {"comprobado": False, "disponible": False, "version": "", "url": "", "sha": "", "tam": 0, "notas": "", "error": ""}
 VENTANA = None
@@ -187,9 +187,16 @@ def _m5(con):
         con.execute("ALTER TABLE polizas ADD COLUMN eliminada_el TEXT DEFAULT ''")
 
 
+def _m6(con):
+    """DNI y fecha de nacimiento del asegurado."""
+    for nombre in ("dni", "nacimiento"):
+        if nombre not in _cols(con, "polizas"):
+            con.execute(f"ALTER TABLE polizas ADD COLUMN {nombre} TEXT DEFAULT ''")
+
+
 # Para agregar campos o tablas en una versión futura: sumar acá (N, función). Se aplican en orden, una sola vez,
 # con respaldo automático de la base antes de tocarla.
-MIGRACIONES = [(1, _m1), (2, _m2), (3, _m3), (4, _m4), (5, _m5)]
+MIGRACIONES = [(1, _m1), (2, _m2), (3, _m3), (4, _m4), (5, _m5), (6, _m6)]
 
 
 def migrar(con, path):
@@ -400,7 +407,9 @@ def limpiar(d):
         v = d.get(c, "")
         out[c] = ("" if v is None else str(v)).strip()[:200]
     out["patente"] = re.sub(r"\s+", "", out["patente"]).upper()
-    for k in ("vig_inicio", "vig_fin"):          # una fecha vacía o ilegible simplemente queda sin fecha
+    if re.fullmatch(r"\d[\d.\s-]*", out["dni"]):          # «12.345.678» y «12345678» son el mismo DNI: se guarda sin puntos
+        out["dni"] = re.sub(r"\D", "", out["dni"])
+    for k in ("vig_inicio", "vig_fin", "nacimiento"):          # una fecha vacía o ilegible simplemente queda sin fecha
         try:
             datetime.strptime(out[k], "%Y-%m-%d")
         except ValueError:
@@ -426,6 +435,8 @@ ALIAS = {
     "vig_fin": ["finvigencia", "fin", "vigenciahasta", "hasta", "vigfin", "findevigencia",
                 "fechafin", "fechadefin", "vencimiento"],
     "mios": ["mios", "mio"],
+    "dni": ["dni", "documento", "nrodocumento", "numerodocumento", "ndocumento"],
+    "nacimiento": ["nacimiento", "fechanacimiento", "fechadenacimiento", "fnacimiento", "nacio"],
     "vehiculo": ["tipomarcamodelo", "vehiculo", "marcamodelo"],
 }
 
@@ -547,6 +558,8 @@ def importar_xlsx(data):
         d = {c: ("" if val(c) is None else re.sub(r"\s+", " ", str(val(c))).strip()) for c in CAMPOS}
         d["nro_poliza"] = d["nro_poliza"].removesuffix(".0")
         d["celular"] = d["celular"].removesuffix(".0")
+        d["dni"] = re.sub(r"\D", "", d["dni"].removesuffix(".0")) if re.fullmatch(r"\d[\d.\s-]*", d["dni"]) else d["dni"]
+        d["nacimiento"] = a_fecha(val("nacimiento"))
         d["patente"] = re.sub(r"\s+", "", d["patente"]).upper()
         d["vig_inicio"] = a_fecha(val("vig_inicio"))
         d["vig_fin"] = a_fecha(val("vig_fin"))
@@ -570,7 +583,8 @@ def importar_xlsx(data):
 
 
 # ------------------------------------------------------------------ exportar
-ORDEN_EXP = [("nro_poliza", "N° PÓLIZA", 100), ("asegurado", "ASEGURADO", 170), ("patente", "PATENTE", 80),
+ORDEN_EXP = [("nro_poliza", "N° PÓLIZA", 100), ("asegurado", "ASEGURADO", 170), ("dni", "DNI", 70),
+             ("nacimiento", "NACIMIENTO", 75), ("patente", "PATENTE", 80),
              ("tipo", "TIPO", 70), ("marca", "MARCA", 85), ("modelo", "MODELO", 95), ("email", "E-MAIL", 165),
              ("celular", "CELULAR", 95), ("compania", "COMPAÑÍA", 115), ("vig_inicio", "INICIO VIGENCIA", 90),
              ("vig_fin", "FIN VIGENCIA", 90), ("mios", "MIOS", 45)]
@@ -590,7 +604,7 @@ def tabla_export(ids, anuladas=False):
         if not p:
             continue
         d = dias_restantes(p["vig_fin"])
-        fila = [fmt(p[k]) if k in ("vig_inicio", "vig_fin") else (p.get(k) or "") for k, _, _ in ORDEN_EXP]
+        fila = [fmt(p[k]) if k in ("vig_inicio", "vig_fin", "nacimiento") else (p.get(k) or "") for k, _, _ in ORDEN_EXP]
         if anuladas:
             data.append(fila + [fmt(p.get("anulada_el")), p.get("motivo_anulacion") or ""])
         else:
