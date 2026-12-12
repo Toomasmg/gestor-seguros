@@ -159,6 +159,7 @@
             <h1 id="h-venc">Vencimientos</h1>
             <p class="sub">La alerta salta <span class="alerta-dias"></span> días antes del fin de vigencia.</p>
           </div>
+          <div class="head-actions"><button type="button" class="btn solid" id="btn-tanda-venc"><svg class="ic"><use href="#i-chat"/></svg>WhatsApp en tanda</button></div>
         </div>
 
         <div class="venc-grid">
@@ -181,6 +182,7 @@
           </div>
 
           <div class="venc-lista">
+            <p class="venc-stats" id="v-stats"></p>
             <div class="filters" id="v-filters">
               <div class="views" role="group" aria-label="Qué vencimientos ver" id="v-views">
                 <button type="button" data-vsub="alertas" aria-pressed="false">Requieren atención <b id="vn-alertas">0</b></button>
@@ -188,6 +190,7 @@
                 <button type="button" data-vsub="porvencer" aria-pressed="false">Por vencer <b id="vn-porvencer">0</b></button>
                 <button type="button" data-vsub="prox30" aria-pressed="false">Próximos 30 días <b id="vn-prox30">0</b></button>
               </div>
+              <label class="chk v-opt"><input type="checkbox" id="v-sinavisar"> Solo los que todavía no avisé</label>
               <button type="button" class="link" id="v-dia-x" hidden></button>
             </div>
             <div class="table-card">
@@ -258,6 +261,7 @@
             <h1 id="h-com">Comisiones</h1>
             <p class="sub">Cuánto te corresponde cobrar según el valor de cada póliza y el porcentaje de cada compañía. Solo cuenta como cobrado lo que el cliente <b>ya pagó</b>.</p>
           </div>
+          <div class="head-actions" id="com-exp"><button type="button" class="btn" data-com-exp="xlsx"><svg class="ic"><use href="#i-download"/></svg>Excel</button><button type="button" class="btn" data-com-exp="pdf"><svg class="ic"><use href="#i-download"/></svg>PDF</button></div>
         </div>
         <div id="com-body"></div>
       </section>
@@ -370,6 +374,8 @@
     </div>
     <div class="pdf-aviso" id="pdf-aviso" hidden></div>
     <div class="drawer-body">
+      <div class="field ramo-campo"><label for="f-ramo">Tipo de seguro</label><div class="select"><select id="f-ramo" name="ramo"><option value="">Automotor (auto, moto, camioneta…)</option>
+        <option>Hogar</option><option>Vida</option><option>Comercio</option><option>Accidentes personales</option><option>Otro</option></select></div></div>
       <fieldset>
         <legend>Asegurado</legend>
         <div class="grid2">
@@ -382,7 +388,11 @@
           <div class="field"><label for="f-trato">Nombre para saludar <span class="opt">(opcional)</span></label><input id="f-trato" name="trato" maxlength="60" placeholder="Ej.: Juan"><small class="err"></small></div>
         </div>
       </fieldset>
-      <fieldset>
+      <fieldset id="fs-bien" hidden>
+        <legend>Bien asegurado</legend>
+        <div class="field wide"><label for="f-detalle">Descripción <span class="opt">(opcional)</span></label><input id="f-detalle" name="detalle" maxlength="200" placeholder="Ej.: Casa en Echagüe 123 · Local comercial · Vida de Juan"><small class="err"></small></div>
+      </fieldset>
+      <fieldset id="fs-vehiculo">
         <legend>Vehículo</legend>
         <div class="grid2">
           <div class="field"><label for="f-patente">Patente</label><input id="f-patente" name="patente" maxlength="12" class="mono"><small class="err"></small></div>
@@ -455,6 +465,30 @@
       <button type="submit" class="btn solid" id="rv-ok">Renovar</button>
     </div>
   </form>
+</dialog>
+
+<!-- Novedades: invitación al recorrido y tarjeta de la guía -->
+<dialog class="modal" id="dlg-nov" aria-labelledby="nov-title" closedby="closerequest">
+  <h2 id="nov-title">Siner se actualizó</h2>
+  <p id="nov-sub"></p>
+  <ul class="nov-list" id="nov-list"></ul>
+  <p class="nov-nota">Si ahora no tenés ganas, podés ver la guía cuando quieras desde los tres puntitos de Pólizas → «Qué hay de nuevo».</p>
+  <div class="modal-actions"><button type="button" class="btn" id="nov-no">Ahora no</button><button type="button" class="btn solid" id="nov-si" autofocus>Empezar el recorrido</button></div>
+</dialog>
+<aside class="tour" id="tour" role="dialog" aria-labelledby="tour-t" aria-live="polite" hidden>
+  <div class="tour-top"><span class="tour-paso" id="tour-paso"></span><button type="button" class="link" id="tour-salir">Salir de la guía</button></div>
+  <h3 id="tour-t"></h3>
+  <p id="tour-txt"></p>
+  <ol class="tour-como" id="tour-como"></ol>
+  <div class="tour-bar"><i id="tour-barra"></i></div>
+  <div class="tour-btns"><button type="button" class="btn" id="tour-ant">Anterior</button><button type="button" class="btn solid" id="tour-sig">Siguiente</button></div>
+</aside>
+
+<!-- WhatsApp en tanda -->
+<dialog class="modal wide" id="dlg-tanda" aria-labelledby="tanda-title" closedby="closerequest">
+  <h2 id="tanda-title">WhatsApp en tanda</h2>
+  <div id="tanda-body"></div>
+  <div class="modal-actions" id="tanda-foot"></div>
 </dialog>
 
 <!-- Enviar WhatsApp -->

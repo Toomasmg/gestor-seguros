@@ -35,7 +35,7 @@ STATIC = {"/app.css": "text/css; charset=utf-8", "/app.js": "text/javascript; ch
           "/logo-s.png": "image/png", "/logo-texto.png": "image/png"}
 
 CAMPOS = ["nro_poliza", "asegurado", "patente", "tipo", "marca", "modelo", "email", "celular",
-          "compania", "vig_inicio", "vig_fin", "mios", "trato", "dni", "nacimiento", "prima"]
+          "compania", "vig_inicio", "vig_fin", "mios", "trato", "dni", "nacimiento", "prima", "ramo", "detalle"]
 
 
 def resolver_db():
@@ -60,7 +60,7 @@ def resolver_db():
 
 
 DB_PATH = resolver_db()
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 REPO = "Toomasmg/gestor-seguros"
 UPDATE = {"comprobado": False, "disponible": False, "version": "", "url": "", "sha": "", "tam": 0, "notas": "", "error": ""}
 VENTANA = None
@@ -235,9 +235,38 @@ def num_txt(n):
     return "" if n is None else (str(int(n)) if float(n).is_integer() else f"{n:.2f}".rstrip("0").rstrip("."))
 
 
+RAMOS = ["Hogar", "Vida", "Comercio", "Accidentes personales", "Otro"]          # vacío = Automotor (lo que ya había)
+PLANTILLA_COBRO = {"id": "cobro", "nombre": "Recordatorio de pago",
+                   "texto": "Hola {nombre}, ¿cómo andás? Te escribo porque figura pendiente el pago de tu seguro de {compania}{valor}. Cuando puedas avisame y lo coordinamos 🙂"}
+
+
+def _m8(con):
+    """Otros seguros (hogar, vida…), seguimiento de avisos al cliente y mensaje de cobro."""
+    for nombre in ("ramo", "detalle", "seguimiento", "seguimiento_el"):
+        if nombre not in _cols(con, "polizas"):
+            con.execute(f"ALTER TABLE polizas ADD COLUMN {nombre} TEXT DEFAULT ''")
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS avisos(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, poliza_id INTEGER NOT NULL, fecha TEXT, canal TEXT, motivo TEXT);
+        CREATE INDEX IF NOT EXISTS ix_avisos_poliza ON avisos(poliza_id);
+        """)
+    if con.execute("SELECT 1 FROM polizas LIMIT 1").fetchone():             # quien actualiza (ya tiene datos) ve la guía de novedades desde la 1.7.0
+        con.execute("INSERT OR IGNORE INTO config(clave, valor) VALUES('version_vista', ?)", (json.dumps("1.6.1"),))
+    r = con.execute("SELECT valor FROM config WHERE clave='plantillas'").fetchone()      # quien ya editó sus mensajes también recibe el de cobro
+    if r:
+        try:
+            lista = json.loads(r[0])
+        except ValueError:
+            lista = None
+        if isinstance(lista, list) and not any(isinstance(x, dict) and x.get("id") == "cobro" for x in lista):
+            lista.append(PLANTILLA_COBRO)
+            con.execute("UPDATE config SET valor=? WHERE clave='plantillas'", (json.dumps(lista, ensure_ascii=False),))
+
+
 # Para agregar campos o tablas en una versión futura: sumar acá (N, función). Se aplican en orden, una sola vez,
 # con respaldo automático de la base antes de tocarla.
-MIGRACIONES = [(1, _m1), (2, _m2), (3, _m3), (4, _m4), (5, _m5), (6, _m6), (7, _m7)]
+MIGRACIONES = [(1, _m1), (2, _m2), (3, _m3), (4, _m4), (5, _m5), (6, _m6), (7, _m7), (8, _m8)]
 
 
 def migrar(con, path):
@@ -363,7 +392,7 @@ class DB:
             if r["prima"] or r["pagada"]:                      # el cobro del período que termina queda en el historial
                 self.con.execute("INSERT INTO cobros(poliza_id, inicio, fin, prima, pagada, pagada_el, pct_cobrado) VALUES(?,?,?,?,?,?,?)",
                                  (int(pid), r["vig_inicio"], r["vig_fin"], r["prima"], r["pagada"], r["pagada_el"], r["pct_cobrado"]))
-            self.con.execute("UPDATE polizas SET pagada=0, pagada_el='', pct_cobrado='' WHERE id=?", (int(pid),))
+            self.con.execute("UPDATE polizas SET pagada=0, pagada_el='', pct_cobrado='', seguimiento='', seguimiento_el='' WHERE id=?", (int(pid),))
             nro_nuevo = nro if nro else r["nro_poliza"]
             self.con.execute("INSERT INTO renovaciones(poliza_id, hecha_el, inicio_ant, fin_ant, nro_ant, inicio_nuevo, fin_nuevo, nro_nuevo) "
                              "VALUES(?,?,?,?,?,?,?,?)",
@@ -399,6 +428,29 @@ class DB:
                 self.con.execute("UPDATE polizas SET pagada=0, pagada_el='', pct_cobrado='' WHERE id=?", (int(pid),))
             self.con.commit()
             return True
+
+    def set_seguimiento(self, pid, estado):
+        if estado not in ("", "avisado", "respondio", "no_renueva"):
+            return False
+        with self.lock:
+            self.con.execute("UPDATE polizas SET seguimiento=?, seguimiento_el=? WHERE id=?",
+                             (estado, date.today().isoformat() if estado else "", int(pid)))
+            self.con.commit()
+        return True
+
+    def registrar_avisos(self, ids, motivo, canal="whatsapp"):
+        """Anota que se le escribió al cliente y, si todavía no estaba avisado, lo marca como «avisado»."""
+        hoy = date.today().isoformat()
+        with self.lock:
+            for i in ids:
+                self.con.execute("INSERT INTO avisos(poliza_id, fecha, canal, motivo) VALUES(?,?,?,?)", (int(i), hoy, canal, str(motivo or "")[:40]))
+                self.con.execute("UPDATE polizas SET seguimiento='avisado', seguimiento_el=? WHERE id=? AND COALESCE(seguimiento, '') IN ('', 'avisado')", (hoy, int(i)))
+            self.con.commit()
+
+    def avisos(self):
+        with self.lock:
+            return [dict(r) for r in self.con.execute(
+                "SELECT a.* FROM avisos a JOIN polizas p ON p.id = a.poliza_id WHERE COALESCE(p.eliminada_el, '') = '' ORDER BY a.id DESC LIMIT 4000")]
 
     def cobros(self):
         with self.lock:
@@ -487,6 +539,7 @@ def limpiar(d):
     out["patente"] = re.sub(r"\s+", "", out["patente"]).upper()
     if re.fullmatch(r"\d[\d.\s-]*", out["dni"]):          # «12.345.678» y «12345678» son el mismo DNI: se guarda sin puntos
         out["dni"] = re.sub(r"\D", "", out["dni"])
+    out["ramo"] = out["ramo"] if out["ramo"] in RAMOS else ""
     out["prima"] = num_txt(numero(out["prima"]))                 # un valor ilegible queda vacío; nunca se inventa un número
     for k in ("vig_inicio", "vig_fin", "nacimiento"):          # una fecha vacía o ilegible simplemente queda sin fecha
         try:
@@ -970,6 +1023,131 @@ def exportar_pdf(ids, vista, anuladas=False):
     return buf.getvalue()
 
 
+# ------------------------------------------------------------------ comisiones: exportar y leer la liquidación de la compañía
+def _num_o_none(v):
+    try:
+        return None if v in (None, "") else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def exportar_comisiones(d):
+    """Genera Excel o PDF a partir de las filas que la pantalla de Comisiones ya calculó (una sola fuente de verdad)."""
+    filas = [x for x in (d.get("filas") or []) if isinstance(x, dict)][:5000]
+    grupos = [x for x in (d.get("por_compania") or []) if isinstance(x, dict)][:200]
+    tot = d.get("totales") or {}
+    titulo = str(d.get("titulo") or "Comisiones")[:80]
+    enc = ["ASEGURADO", "COMPAÑÍA", "DESDE", "VALOR", "%", "COMISIÓN", "PAGO", "FECHA DE PAGO"]
+    data = [[str(f.get("asegurado") or ""), str(f.get("compania") or ""), str(f.get("desde") or ""), _num_o_none(f.get("valor")),
+             _num_o_none(f.get("pct")), _num_o_none(f.get("comision")), "Pagó" if f.get("pagada") else "Sin pagar", str(f.get("pagada_el") or "")] for f in filas]
+    gdata = [[str(g.get("compania") or ""), int(g.get("n") or 0), _num_o_none(g.get("valor")) or 0, _num_o_none(g.get("pct")),
+              _num_o_none(g.get("cobrada")) or 0, _num_o_none(g.get("pendiente")) or 0] for g in grupos]
+    cobrada, pendiente = _num_o_none(tot.get("cobrada")) or 0, _num_o_none(tot.get("pendiente")) or 0
+    if d.get("formato") == "pdf":
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+        est = getSampleStyleSheet()
+        buf = io.BytesIO()
+        doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=24, rightMargin=24, topMargin=24, bottomMargin=24, title=titulo)
+        cel = est["BodyText"].clone("c", fontSize=8, leading=10)
+        dinero = lambda n: "—" if n is None else "$ " + f"{n:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        pct = lambda n: "—" if n is None else (f"{n:g}".replace(".", ",") + "%")
+
+        def tabla(cabeza, filas_, anchos, der=()):
+            t = Table([[Paragraph(f"<b>{h}</b>", cel.clone("h", textColor=colors.white)) for h in cabeza]] +
+                      [[Paragraph(str(v).replace("&", "&amp;").replace("<", "&lt;"), cel.clone("r", alignment=2 if i in der else 0)) for i, v in enumerate(f)] for f in filas_],
+                      colWidths=anchos, repeatRows=1)
+            t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F3A5F")), ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#9AA9C0")),
+                                   ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F3F6FA")])]))
+            return t
+        h1 = est["Title"].clone("t", fontSize=14)
+        out = [Paragraph(f"<b>{APP_TITLE} — {titulo}</b> &nbsp; ({date.today():%d/%m/%Y})", h1),
+               Paragraph(f"Ya cobrada: <b>{dinero(cobrada)}</b> &nbsp;·&nbsp; Sin pagar todavía: <b>{dinero(pendiente)}</b> &nbsp;·&nbsp; Total si pagan todos: <b>{dinero(cobrada + pendiente)}</b>", est["BodyText"]),
+               Spacer(1, 8)]
+        if gdata:
+            out += [Paragraph("<b>Por compañía</b>", est["Heading4"]),
+                    tabla(["COMPAÑÍA", "PÓLIZAS", "VALOR TOTAL", "%", "YA COBRADA", "SIN PAGAR"],
+                          [[g[0], g[1], dinero(g[2]), pct(g[3]), dinero(g[4]), dinero(g[5])] for g in gdata], [250, 60, 120, 50, 120, 120], der=(1, 2, 3, 4, 5)), Spacer(1, 10)]
+        out += [Paragraph("<b>Detalle</b>", est["Heading4"]),
+                tabla(enc, [[r[0], r[1], r[2], dinero(r[3]), pct(r[4]), dinero(r[5]), r[6], r[7]] for r in data], [190, 130, 65, 85, 40, 85, 60, 75], der=(3, 4, 5))]
+        doc.build(out)
+        return buf.getvalue(), "application/pdf", "pdf"
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Detalle"
+    ws.append(enc)
+    cab = lambda hoja: [setattr(c, "font", Font(bold=True, color="FFFFFF")) or setattr(c, "fill", PatternFill("solid", fgColor="1F3A5F")) or setattr(c, "alignment", Alignment(horizontal="center")) for c in hoja[1]]
+    cab(ws)
+    for r in data:
+        ws.append(r)
+    ws.append([])
+    ws.append(["TOTAL YA COBRADO", "", "", "", "", cobrada])
+    ws.append(["TOTAL SIN PAGAR", "", "", "", "", pendiente])
+    ws.append(["TOTAL SI PAGAN TODOS", "", "", "", "", cobrada + pendiente])
+    for fila in ws.iter_rows(min_row=ws.max_row - 2, max_row=ws.max_row):
+        fila[0].font = Font(bold=True)
+        fila[5].font = Font(bold=True)
+    for fila in ws.iter_rows(min_row=2):
+        fila[3].number_format = fila[5].number_format = '"$" #,##0.00'
+        fila[4].number_format = '0.##"%"'
+    for i, a in enumerate([34, 24, 12, 16, 8, 16, 12, 14], 1):
+        ws.column_dimensions[get_column_letter(i)].width = a
+    ws.freeze_panes = "A2"
+    if gdata:
+        w2 = wb.create_sheet("Por compañía")
+        w2.append(["COMPAÑÍA", "PÓLIZAS", "VALOR TOTAL", "%", "YA COBRADA", "SIN PAGAR"])
+        cab(w2)
+        for g in gdata:
+            w2.append(g)
+        for fila in w2.iter_rows(min_row=2):
+            fila[2].number_format = fila[4].number_format = fila[5].number_format = '"$" #,##0.00'
+            fila[3].number_format = '0.##"%"'
+        for i, a in enumerate([34, 10, 18, 8, 18, 18], 1):
+            w2.column_dimensions[get_column_letter(i)].width = a
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"
+
+
+_ALIAS_LIQ = {"poliza": ["poliza", "npoliza", "nropoliza", "numeropoliza", "nropol", "nrodepoliza", "ndepoliza", "pol"],
+              "asegurado": ["asegurado", "cliente", "nombre", "titular", "apellidoynombre", "apellidoynombres", "tomador"],
+              "patente": ["patente", "dominio"],
+              "importe": ["comision", "importecomision", "comisionliquidada", "comisiones", "importe", "monto", "totalcomision", "total"]}
+
+
+def leer_liquidacion(data):
+    """Lee el Excel que manda la compañía con lo que liquidó. Devuelve los encabezados, las filas y una sugerencia de
+    qué columna es cada cosa; la persona la confirma antes de comparar."""
+    from openpyxl import load_workbook
+    try:
+        ws = load_workbook(io.BytesIO(data), data_only=True, read_only=True).worksheets[0]
+        filas = [list(r) for r in ws.iter_rows(values_only=True)]
+    except Exception:
+        return {"ok": False, "error": "No se pudo leer el archivo. ¿Es un Excel (.xlsx)?"}
+    h = next((i for i, f in enumerate(filas[:25]) if sum(1 for c in f if isinstance(c, str) and c.strip()) >= 3), None)
+    if h is None:
+        return {"ok": False, "error": "No encontré los encabezados (poliza, importe…) en las primeras filas."}
+    enc = [str(c).strip() if c is not None else "" for c in filas[h]]
+    cuerpo = []
+    for f in filas[h + 1:h + 1 + 5000]:
+        if not any(c not in (None, "") for c in f):
+            continue
+        cuerpo.append([c.date().isoformat() if isinstance(c, datetime) else (c.isoformat() if isinstance(c, date) else (c.strip() if isinstance(c, str) else c)) for c in f])
+    sug = {}
+    ne = [norm(c) for c in enc]
+    for campo, alias in _ALIAS_LIQ.items():
+        for a in alias:
+            if a in ne:
+                sug[campo] = ne.index(a)
+                break
+    return {"ok": True, "encabezados": enc, "filas": cuerpo, "sugerido": sug, "total_filas": len(cuerpo)}
+
+
 # ------------------------------------------------------------------ configuración y respaldo
 PLANTILLAS_BASE = [
     {"id": "aviso", "nombre": "Aviso de vencimiento",
@@ -978,10 +1156,12 @@ PLANTILLAS_BASE = [
      "texto": "Hola {nombre}, ¿cómo andás? Tu seguro venció el {fecha}. Si querés lo regularizamos hoy mismo para que no quedes sin cobertura. Avisame y lo vemos."},
     {"id": "renovada", "nombre": "Renovación lista",
      "texto": "Hola {nombre}, ya renové tu seguro hasta el {fecha}. Cualquier consulta, estoy a disposición."},
+    PLANTILLA_COBRO,
 ]
 CONFIG_DEF = {"plantillas": PLANTILLAS_BASE, "plantilla_pred": "aviso", "codigo_pais": "54",
               "wa_mi_numero": "", "wa_mi_nombre": "", "wa_abrir": "auto",
-              "respaldo_activo": True, "respaldo_carpeta": "", "respaldo_cantidad": 30, "respaldo_archivos": True}
+              "respaldo_activo": True, "respaldo_carpeta": "", "respaldo_cantidad": 30, "respaldo_archivos": True,
+              "version_vista": ""}                    # última versión cuyas novedades ya se mostraron (vacío = instalación nueva)
 RESPALDO = {"ultimo": "", "archivo": "", "error": "", "archivos": 0}
 _PATRON_RESPALDO = re.compile(r"^seguros_\d{4}-\d{2}-\d{2}(_\d{6})?\.db$")
 
@@ -1018,6 +1198,8 @@ def guardar_config(nuevo):
         cfg["respaldo_cantidad"] = max(1, min(365, int(nuevo["respaldo_cantidad"])))
     if "respaldo_archivos" in nuevo:
         cfg["respaldo_archivos"] = bool(nuevo["respaldo_archivos"])
+    if "version_vista" in nuevo:
+        cfg["version_vista"] = re.sub(r"[^\d.]", "", str(nuevo["version_vista"] or ""))[:20]
     if "wa_mi_numero" in nuevo:
         cfg["wa_mi_numero"] = re.sub(r"[^\d+\s()-]", "", str(nuevo["wa_mi_numero"] or "")).strip()[:30]
     if "wa_mi_nombre" in nuevo:
@@ -1338,7 +1520,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "version": APP_VERSION, "update": _estado_update(),
                                     "config": cargar_config(), "respaldo": estado_respaldo(),
                                     "adjuntos": db.adjuntos_listar(), "archivos": info_archivos(), "papelera": db.papelera(),
-                                    "renovaciones": db.renovaciones(), "porcentajes": db.porcentajes(), "cobros": db.cobros()})
+                                    "renovaciones": db.renovaciones(), "porcentajes": db.porcentajes(), "cobros": db.cobros(), "avisos": db.avisos()})
         self._err("No encontrado", 404)
 
     def _auth(self):
@@ -1371,6 +1553,8 @@ class Handler(BaseHTTPRequestHandler):
                     pid, q.get("nombre", ["archivo"])[0], self.rfile, int(self.headers.get("Content-Length") or 0))})
             if ruta == "/api/import":
                 return self._send(200, importar_xlsx(self._body()))
+            if ruta == "/api/liquidacion/leer":
+                return self._send(200, leer_liquidacion(self._body()))
             if ruta == "/api/pdf/leer":
                 return self._send(200, leer_pdf(self._body()))
             d = self._json()
@@ -1389,6 +1573,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not db.set_pago(d.get("id"), bool(d.get("pagada")), d.get("fecha") or None):
                     return self._err("No se encontró la póliza.")
                 return self._send(200, {"ok": True})
+            if ruta == "/api/poliza/seguimiento":
+                if not db.set_seguimiento(d.get("id"), d.get("estado", "")):
+                    return self._err("Estado inválido.")
+                return self._send(200, {"ok": True})
+            if ruta == "/api/aviso":
+                db.registrar_avisos([int(i) for i in (d.get("ids") or [])][:500], d.get("motivo"))
+                return self._send(200, {"ok": True})
+            if ruta == "/api/comisiones/export":
+                cuerpo, ct, ext = exportar_comisiones(d)
+                return self._send(200, cuerpo, ct, {"X-Filename": f"comisiones_{date.today():%Y%m%d}.{ext}"})
             if ruta == "/api/compania/porcentaje":
                 if not db.set_porcentaje(d.get("nombre", ""), d.get("porcentaje")):
                     return self._err("El porcentaje tiene que ser un número entre 0 y 100.")

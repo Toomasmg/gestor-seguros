@@ -33,10 +33,13 @@ const COLS = [
   { k: 'nacimiento', t: 'Nacimiento' },
   { k: 'prima', t: 'Valor' },
   { k: 'pago', t: 'Pago', sort: 'pagada' },
+  { k: 'ramo', t: 'Seguro' },
+  { k: 'seguimiento', t: 'Aviso' },
 ];
 const VENC_COLS = [
   { k: 'estado', t: 'Estado' },
   { k: 'asegurado', t: 'Asegurado' },
+  { k: 'seguimiento', t: 'Aviso' },
   { k: 'patente', t: 'Patente' },
   { k: 'compania', t: 'Compañía' },
   { k: 'vig_fin', t: 'Fin de vigencia' },
@@ -57,8 +60,8 @@ const ANUL_COLS = [
   { k: 'anulada_el', t: 'Anulada el' },
   { k: 'motivo_anulacion', t: 'Motivo' },
 ];
-const POR_DEFECTO_OCULTAS = ['vig_inicio', 'dni', 'nacimiento', 'prima', 'pago'];          // se pueden mostrar desde «Más opciones»
-const AUTO_SI_HAY_DATOS = ['email', 'celular', 'mios'];
+const POR_DEFECTO_OCULTAS = ['vig_inicio', 'dni', 'nacimiento', 'prima', 'pago', 'seguimiento'];          // se pueden mostrar desde «Más opciones»
+const AUTO_SI_HAY_DATOS = ['email', 'celular', 'mios', 'ramo'];
 const GRUPOS_CERRADOS = new Set(['b:90', 'b:mas']);
 
 /* ---------- Panel lateral ---------- */
@@ -174,6 +177,8 @@ async function cargar() {
   S.porcentajes = j.porcentajes || {};
   S.pctMap = Object.fromEntries(Object.entries(S.porcentajes).map(([n, v]) => [n.toLowerCase(), v]));
   S.cobros = j.cobros || [];
+  S.avisos = j.avisos || [];
+  S.renovaciones = j.renovaciones || [];
   S.renov = {};
   (j.renovaciones || []).forEach((r) => { (S.renov[r.poliza_id] = S.renov[r.poliza_id] || []).push(r); });
   if (S.comp && !S.companias.some((c) => c.toLowerCase() === S.comp.toLowerCase())) S.comp = '';
@@ -204,7 +209,7 @@ const normEsp = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]
 /* Todo lo que se puede buscar de una póliza, en minúsculas y sin acentos. Incluye el celular en formato WhatsApp. */
 function armarBlob(p) {
   const tel = p.celular ? numeroWA(p.celular).num : '';
-  const b = normEsp([p.asegurado, p.trato, p.patente, p.nro_poliza, p.tipo, p.marca, p.modelo, p.compania, p.email, p.celular, tel, p.dni, p.dni ? fmtDNI(p.dni) : '', p.nacimiento ? fmtFecha(p.nacimiento) : ''].join(' '));
+  const b = normEsp([p.asegurado, p.trato, p.patente, p.nro_poliza, p.tipo, p.marca, p.modelo, p.compania, p.email, p.celular, tel, p.ramo, p.detalle, p.dni, p.dni ? fmtDNI(p.dni) : '', p.nacimiento ? fmtFecha(p.nacimiento) : ''].join(' '));
   return `${b} ${b.replace(/ /g, '')}`;                 // con y sin espacios: «AB 123 CD» y «AB123CD» encuentran lo mismo
 }
 /* Cada palabra buscada tiene que aparecer en algún dato, en cualquier orden («Gómez María» = «María Gómez»). */
@@ -247,7 +252,7 @@ function filtrarPol() {
   });
 }
 function filasVenc() {
-  let r = S.polizas.filter((p) => p.dias != null);
+  let r = S.polizas.filter((p) => p.dias != null && !(S.soloSinAvisar && p.seguimiento));
   if (S.dia !== null) return r.filter((p) => p.vig_fin === S.dia);
   if (S.vsub === 'alertas') r = r.filter((p) => ['vencida', 'porvencer'].includes(p.est.k));
   else if (S.vsub === 'vencida') r = r.filter((p) => p.est.k === 'vencida');
@@ -256,7 +261,7 @@ function filasVenc() {
   return r.sort((a, b) => a.dias - b.dias || cmp(a.asegurado, b.asegurado));
 }
 const PRIORIDAD_POL = ['mios', 'vig_inicio', 'email', 'tipo', 'marca', 'celular', 'modelo', 'nro_poliza', 'vig_fin'];
-const PRIORIDAD_VENC = ['compania', 'patente'];
+const PRIORIDAD_VENC = ['compania', 'patente', 'seguimiento'];
 /* Si la tabla no entra a lo ancho, esconde de a una la columna menos importante hasta que entre. Devuelve true si escondió una. */
 function ajustarColumnas(wrapSel, cols, prioridad, auto) {
   const w = $(wrapSel);
@@ -326,6 +331,8 @@ function celda(p, k) {
     case 'nro_poliza': return p.nro_poliza ? `<span class="num">${esc(p.nro_poliza)}</span>` : vacio;
     case 'celular': return p.celular ? `<span class="num">${esc(p.celular)}</span>` : vacio;
     case 'prima': return nv(p.prima) != null ? `<span class="num">${plata(nv(p.prima))}</span>` : vacio;
+    case 'ramo': return p.ramo ? `<span class="tag">${esc(p.ramo)}</span>` : '<span class="muted">Automotor</span>';
+    case 'seguimiento': return celdaSeg(p);
     case 'pago': return nv(p.prima) == null && !p.pagada ? vacio : p.pagada ? '<span class="st vigente">Pagó</span>' : '<span class="st porvencer">Sin pagar</span>';
     case 'dni': return p.dni ? `<span class="num">${esc(fmtDNI(p.dni))}</span>` : vacio;
     case 'nacimiento': return p.nacimiento ? `<span class="num">${fmtFecha(p.nacimiento)}</span>` : vacio;
@@ -476,7 +483,9 @@ function renderVenc(c, reintento = false) {
   const rows = filasVenc();
   const cols = VENC_COLS.filter((cc) => !(S.autoV && S.autoV.has(cc.k)));
   $('#thead-venc').innerHTML = encabezado(cols, false);
-  const gv = paginar(rows.length, TAM_VENC, 'v', [S.vsub, S.dia].join('|'));
+  $('#v-stats').innerHTML = statsRenovacion();
+  $('#v-sinavisar').checked = !!S.soloSinAvisar;
+  const gv = paginar(rows.length, TAM_VENC, 'v', [S.vsub, S.dia, S.soloSinAvisar].join('|'));
   $('#tbody-venc').innerHTML = rows.slice(gv.ini, gv.fin).map((p) => filaHTML(p, cols)).join('');
   pintarPager('venc', gv, rows.length);
   vacio('venc', rows.length);
@@ -592,17 +601,16 @@ function abrirFicha(id) {
   $('#fi-body').innerHTML = `
     <div class="fi-panel" data-panel="datos">
       ${an ? `<section class="fi-sec"><h3>Anulación</h3><dl class="fi-grid">${f('Anulada el', fmtFecha(p.anulada_el), 'mono')}${f('Motivo', esc(p.motivo_anulacion))}</dl></section>` : ''}
-      <section class="fi-sec"><h3>Vehículo</h3><dl class="fi-grid cuatro">
-        ${f('Patente', p.patente && `<span class="plate">${esc(p.patente)}</span>`)}${f('Tipo', esc(p.tipo))}${f('Marca', esc(p.marca))}${f('Modelo', esc(p.modelo))}</dl></section>
-      <section class="fi-sec"><h3>Datos personales</h3><dl class="fi-grid">
-        ${f('DNI', p.dni && esc(fmtDNI(p.dni)), 'mono')}${f('Fecha de nacimiento', p.nacimiento && `${fmtFecha(p.nacimiento)}${edadDe(p.nacimiento) != null ? ` <span class="muted">· ${edadDe(p.nacimiento)} años</span>` : ''}`, 'mono')}</dl></section>
-      <section class="fi-sec"><h3>Contacto</h3><dl class="fi-grid">
+      ${p.ramo ? `<section class="fi-sec"><h3>Bien asegurado</h3><dl class="fi-grid">${f('Tipo de seguro', esc(p.ramo))}${f('Descripción', esc(p.detalle))}</dl></section>` : `<section class="fi-sec"><h3>Vehículo</h3><dl class="fi-grid cuatro">
+        ${f('Patente', p.patente && `<span class="plate">${esc(p.patente)}</span>`)}${f('Tipo', esc(p.tipo))}${f('Marca', esc(p.marca))}${f('Modelo', esc(p.modelo))}</dl></section>`}
+      <section class="fi-sec"><h3>Cliente</h3><dl class="fi-grid">
+        ${f('DNI', p.dni && esc(fmtDNI(p.dni)), 'mono')}${f('Fecha de nacimiento', p.nacimiento && `${fmtFecha(p.nacimiento)}${edadDe(p.nacimiento) != null ? ` <span class="muted">· ${edadDe(p.nacimiento)} años</span>` : ''}`, 'mono')}
         ${celularFicha(p)}${f('E-mail', mail)}${p.trato ? f('Nombre para saludar', esc(p.trato)) : ''}</dl></section>
       <section class="fi-sec"><h3>Cobertura</h3><dl class="fi-grid">
         ${f('Compañía', esc(p.compania))}${f('N° de póliza', esc(p.nro_poliza), 'mono')}
         ${f('Inicio de vigencia', fmtFecha(p.vig_inicio), 'mono')}${f('Fin de vigencia', fmtFecha(p.vig_fin), 'mono')}
         ${p.mios ? f('MIOS', esc(p.mios)) : ''}</dl></section>
-      ${an ? '' : fichaCobro(p, f)}
+      ${an ? '' : fichaCobro(p, f) + fichaSeguimiento(p)}
       ${otras.length ? `<section class="fi-sec"><h3>Otras pólizas de este cliente <span class="n">· ${otras.length}</span></h3><ul class="otras">${otras.map((o) => `<li><button type="button" data-ficha="${o.id}">
         <span class="st ${o.est.k}">${esc(o.est.t)}</span><span class="ot">${esc([o.marca, o.modelo].filter(Boolean).join(' ') || o.tipo || 'Póliza')}${o.patente ? ' · ' + esc(o.patente) : ''}</span><small>${esc(o.compania || '')}</small></button></li>`).join('')}</ul></section>` : ''}
     </div>
@@ -630,7 +638,7 @@ function abrirFicha(id) {
 }
 
 /* ---------- Formulario ---------- */
-const CAMPOS_FORM = ['nro_poliza', 'asegurado', 'patente', 'tipo', 'marca', 'modelo', 'email', 'celular', 'compania', 'vig_inicio', 'vig_fin', 'mios', 'trato', 'dni', 'nacimiento', 'prima'];
+const CAMPOS_FORM = ['nro_poliza', 'asegurado', 'patente', 'tipo', 'marca', 'modelo', 'email', 'celular', 'compania', 'vig_inicio', 'vig_fin', 'mios', 'trato', 'dni', 'nacimiento', 'prima', 'ramo', 'detalle'];
 const nombre = (p) => (p && p.asegurado) || '(sin nombre)';
 const FM = () => $('#form').elements;
 let formInicial = '';
@@ -683,6 +691,7 @@ function abrirForm(id = null, desdePdf = null) {
   CAMPOS_FORM.forEach((k) => { FM()[k].value = p ? (p[k] || '') : ''; setErr(k, ''); });
   FM().prima.value = p && p.prima ? String(p.prima).replace('.', ',') : '';
   FM().pagada.checked = !!(p && p.pagada);
+  aplicarRamoForm();
   if (desdePdf) aplicarPdf(desdePdf);
   pistaVigencia();
   formInicial = formValores();
@@ -819,7 +828,7 @@ function armarMensaje(texto, p, saludo) {
   const d = p.dias;
   const cuando = d == null ? '' : d < -1 ? `hace ${dd(-d)}` : d === -1 ? 'ayer' : d === 0 ? 'hoy' : d === 1 ? 'mañana' : `en ${dd(d)}`;
   const vence = d == null ? 'está por vencer' : d < 0 ? `venció ${cuando}` : `vence ${cuando}`;
-  const vars = { nombre: saludo, fecha: fechaLarga(p.vig_fin), cuando, vence, vehiculo: [p.marca, p.modelo].filter(Boolean).join(' ') || p.tipo || '', compania: p.compania || '', patente: p.patente || '', mi_nombre: (S.config && S.config.wa_mi_nombre) || '', mi_numero: (S.config && S.config.wa_mi_numero) || '' };
+  const vars = { nombre: saludo, fecha: fechaLarga(p.vig_fin), cuando, vence, vehiculo: [p.marca, p.modelo].filter(Boolean).join(' ') || p.tipo || '', compania: p.compania || '', valor: nv(p.prima) != null ? ' por ' + plata(nv(p.prima)) : '', patente: p.patente || '', mi_nombre: (S.config && S.config.wa_mi_nombre) || '', mi_numero: (S.config && S.config.wa_mi_numero) || '' };
   return String(texto || '').replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m))
     .replace(/ +\(\)/g, '').replace(/[ \t]{2,}/g, ' ').replace(/ +([,.;!?])/g, '$1').trim();
 }
@@ -834,7 +843,7 @@ function waAplicar() {
   const t = ((S.config && S.config.plantillas) || []).find((x) => x.id === waTpl);
   if (t) $('#wa-texto').value = armarMensaje(t.texto, waPol, $('#wa-nombre').value.trim());
 }
-function abrirWA(id) {
+function abrirWA(id, tpl = null) {
   const p = S.polizas.find((x) => x.id === id);
   if (!p || !p.celular) return;
   waPol = p;
@@ -847,7 +856,7 @@ function abrirWA(id) {
   $('#wa-nombre').value = nombreSaludo(p);
   $('#wa-recordar').checked = false;
   $('#wa-err').textContent = '';
-  waTpl = S.config.plantilla_pred || ((S.config.plantillas[0] || {}).id);
+  waTpl = (tpl && S.config.plantillas.some((t) => t.id === tpl) ? tpl : null) || S.config.plantilla_pred || ((S.config.plantillas[0] || {}).id);
   $('#wa-texto').value = '';
   waRender();
   waAplicar();
@@ -863,6 +872,7 @@ async function enviarWA(ev) {
     const t = texto ? '&text=' + encodeURIComponent(texto) : '';
     const url = modo === 'escritorio' ? `whatsapp://send?phone=${r.num}${t}` : modo === 'web' ? `https://web.whatsapp.com/send?phone=${r.num}${t}` : `https://wa.me/${r.num}${texto ? '?text=' + encodeURIComponent(texto) : ''}`;
     await api('/api/abrir-url', { url });
+    await api('/api/aviso', { ids: [waPol.id], motivo: waTpl });
     const saludo = $('#wa-nombre').value.trim();
     if ($('#wa-recordar').checked && saludo && saludo !== waPol.trato) {
       const datos = Object.fromEntries(CAMPOS_FORM.map((k) => [k, waPol[k] || '']));
@@ -871,6 +881,7 @@ async function enviarWA(ev) {
       await cargar();
     }
     $('#dlg-wa').close();
+    await cargar();
     say('ok', `Se abrió WhatsApp con el mensaje para ${nombre(waPol)}. Falta que lo envíes.`);
   } catch (e) { $('#wa-err').textContent = e.message; }
 }
@@ -1345,6 +1356,7 @@ function eventosConfig() {
   $('#fi-renovar').addEventListener('click', () => abrirRenovar(S.fichaId));
   $('#fi-body').addEventListener('click', (e) => {
     if (e.target.closest('[data-wa-ficha]')) abrirWA(S.fichaId);
+    const sg = e.target.closest('[data-seg]'); if (sg) cambiarSeguimiento(S.fichaId, sg.dataset.seg);
     const pg = e.target.closest('[data-pago-ficha]'); if (pg) cambiarPago(S.fichaId, pg.dataset.pagoFicha === '1', true);
     const o = e.target.closest('[data-ficha]'); if (o) abrirFicha(Number(o.dataset.ficha));
   });
@@ -1403,7 +1415,7 @@ async function buscarActualizacion() {
 
 /* ---------- Comisiones y cobros ---------- */
 const nv = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
-const plata = (n) => '$ ' + n.toLocaleString('es-AR', { maximumFractionDigits: 2 });
+const plata = (n) => '$ ' + n.toLocaleString('es-AR', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
 const pctTxt = (n) => String(n).replace('.', ',') + '%';
 function parseAR(v) {
   let s = String(v ?? '').replace(/[\s$%]|ARS/gi, '');
@@ -1430,7 +1442,7 @@ function periodosCobro() {
   return out;
 }
 const mesTxt = (m) => { const [y, mm] = m.split('-').map(Number); const t = new Date(y, mm - 1, 1).toLocaleDateString('es-AR', { month: 'long', year: 'numeric' }); return t.charAt(0).toUpperCase() + t.slice(1); };
-function renderCom() {
+function renderResumen() {
   const per = periodosCobro();
   const meses = [...new Set(per.map((x) => x.mes).filter(Boolean))].sort().reverse();
   if (S.comMes === undefined || (S.comMes !== 'todos' && !meses.includes(S.comMes))) S.comMes = meses.includes(toISO(hoy()).slice(0, 7)) ? toISO(hoy()).slice(0, 7) : 'todos';
@@ -1448,9 +1460,8 @@ function renderCom() {
   filas.forEach((x) => { const k = x.compania || '(sin compañía)'; const g = (grupos[k] = grupos[k] || { n: 0, prima: 0, pag: 0, pend: 0 }); g.n++; g.prima += x.prima || 0; if (x.pagada) g.pag += x.comision || 0; else g.pend += x.comision || 0; });
   const orden = [...filas].sort((a, b) => (a.pagada - b.pagada) || String(b.inicio || '').localeCompare(String(a.inicio || '')) || cmp(a.asegurado, b.asegurado)).slice(0, 400);
   $('#com-body').innerHTML = `
-    <div class="com-bar"><label for="com-mes">Período</label>
-      <select id="com-mes"><option value="todos"${sel === 'todos' ? ' selected' : ''}>Todos los meses</option>${meses.map((m) => `<option value="${m}"${m === sel ? ' selected' : ''}>${esc(mesTxt(m))}</option>`).join('')}</select>
-      <span class="muted">Se cuenta por el mes en que empieza cada período de la póliza.</span></div>
+    ${tabsCom()}
+    ${selectorMes({ sel, meses })}
     <div class="com-cards">
       <div class="com-card ok"><span>Ya cobrada</span><b>${plata(suma(pag))}</b><small>${pag.length} póliza${pag.length === 1 ? '' : 's'} paga${pag.length === 1 ? '' : 's'}</small></div>
       <div class="com-card warn"><span>Sin pagar todavía</span><b>${plata(suma(pend))}</b><small>${pend.length} póliza${pend.length === 1 ? '' : 's'}: si no pagan, no la cobrás</small></div>
@@ -1467,6 +1478,13 @@ function renderCom() {
         <td>${x.pagada ? `<span class="st vigente">Pagó${x.pagada_el ? ' · ' + fmtFecha(x.pagada_el) : ''}</span>` : '<span class="st porvencer">Sin pagar</span>'}</td>
         <td class="a">${x.actual ? `<button type="button" class="btn${x.pagada ? '' : ' solid'}" data-pago="${x.id}" data-v="${x.pagada ? 0 : 1}">${x.pagada ? 'Marcar sin pagar' : 'Marcar pagada'}</button>` : '<span class="muted">período anterior</span>'}</td></tr>`).join('')}
     </tbody></table></div>` : `<div class="empty-com"><b>Todavía no hay valores cargados${sel === 'todos' ? '' : ' en este período'}.</b><p>Cargá el porcentaje de cada compañía en <u>Compañías</u> y el valor de cada póliza al crearla o editarla. Acá vas a ver cuánto te corresponde y qué falta cobrar.</p></div>`}`;
+}
+function renderCom() {
+  if (!S.comTab) S.comTab = 'resumen';
+  $('#com-exp').hidden = S.comTab !== 'resumen';
+  if (S.comTab === 'sinpagar') renderSinPagar();
+  else if (S.comTab === 'liq') renderLiq();
+  else renderResumen();
 }
 function fichaCobro(p, f) {
   const x = armarPeriodo({ actual: true, compania: p.compania, prima: p.prima, pagada: p.pagada, pagada_el: p.pagada_el, pct_cobrado: p.pct_cobrado });
@@ -1538,6 +1556,353 @@ async function adjuntarPdf(pid) {
   try {
     await fetch(`/api/adjuntos/subir?poliza=${pid}&nombre=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'X-Token': TOKEN }, body: f });
   } catch { say('warn', 'La póliza se guardó, pero no se pudo adjuntar el PDF. Adjuntalo desde la ficha.'); }
+}
+
+/* ---------- Otros seguros (hogar, vida…) ---------- */
+const RAMOS = ['Hogar', 'Vida', 'Comercio', 'Accidentes personales', 'Otro'];       // vacío = Automotor
+function aplicarRamoForm() {
+  const otro = !!FM().ramo.value;
+  $('#fs-vehiculo').hidden = otro;
+  $('#fs-bien').hidden = !otro;
+}
+
+/* ---------- Seguimiento de avisos ---------- */
+const SEG_T = { '': 'Sin avisar', avisado: 'Avisado', respondio: 'Respondió', no_renueva: 'No renueva' };
+const fmtCorta = (iso) => (iso ? fmtFecha(iso).slice(0, 5) : '');
+const celdaSeg = (p) => `<span class="seg ${p.seguimiento || 'none'}">${SEG_T[p.seguimiento || '']}${p.seguimiento && p.seguimiento_el ? ' · ' + fmtCorta(p.seguimiento_el) : ''}</span>`;
+function fichaSeguimiento(p) {
+  const hist = S.avisos.filter((a) => a.poliza_id === p.id).slice(0, 5);
+  return `<section class="fi-sec"><h3>Seguimiento</h3>
+    <div class="seg-chips" role="group" aria-label="Estado del seguimiento">${['', 'avisado', 'respondio', 'no_renueva'].map((k) => `<button type="button" class="chip${(p.seguimiento || '') === k ? ' on' : ''}" data-seg="${k}" aria-pressed="${(p.seguimiento || '') === k}">${SEG_T[k]}</button>`).join('')}</div>
+    ${hist.length ? `<ul class="seg-hist">${hist.map((a) => `<li><span class="num">${fmtFecha(a.fecha)}</span> Se le escribió por WhatsApp <span class="muted">· ${esc(MOTIVO_T[a.motivo] || a.motivo || '')}</span></li>`).join('')}</ul>` : '<p class="muted seg-nada">Todavía no se le escribió desde el programa.</p>'}</section>`;
+}
+const MOTIVO_T = { aviso: 'aviso de vencimiento', vencida: 'ya venció', renovada: 'renovación lista', cobro: 'recordatorio de pago' };
+async function cambiarSeguimiento(id, estado) {
+  try { await api('/api/poliza/seguimiento', { id, estado }); await cargar(); abrirFicha(id); } catch (e) { falla(e); }
+}
+function statsRenovacion() {
+  const desde = toISO(new Date(hoy().getFullYear(), hoy().getMonth(), hoy().getDate() - 90));
+  const ren = (S.renovaciones || []).filter((r) => r.hecha_el >= desde).length;
+  const sin = S.polizas.filter((p) => p.vig_fin && p.dias != null && p.dias < 0 && p.vig_fin >= desde).length;
+  if (ren + sin === 0) return '';
+  return `Últimos 90 días: <b>${ren}</b> renovaron · <b>${sin}</b> sin renovar · <b>${Math.round(ren * 100 / (ren + sin))}%</b> de renovación`;
+}
+
+/* ---------- WhatsApp en tanda ---------- */
+let T = null;
+const urlWA = (num, texto) => {
+  const modo = S.config.wa_abrir || 'auto';
+  const t = texto ? '&text=' + encodeURIComponent(texto) : '';
+  return modo === 'escritorio' ? `whatsapp://send?phone=${num}${t}` : modo === 'web' ? `https://web.whatsapp.com/send?phone=${num}${t}` : `https://wa.me/${num}${texto ? '?text=' + encodeURIComponent(texto) : ''}`;
+};
+const plantillaPara = (id, p, modo) => {
+  const lista = (S.config && S.config.plantillas) || [];
+  const por = (i) => lista.find((t) => t.id === i);
+  const auto = modo === 'cobro' ? 'cobro' : (p.est && p.est.k === 'vencida' ? 'vencida' : 'aviso');
+  return por(id === 'auto' ? auto : id) || por(S.config.plantilla_pred) || lista[0] || { id: 'aviso', texto: 'Hola {nombre}, ' };
+};
+function abrirTanda(lista, modo, titulo) {
+  const conCel = lista.filter((p) => p.celular);
+  if (!lista.length) { say('warn', 'No hay nadie en la lista para escribirle.'); return; }
+  T = { modo, lista, tpl: 'auto', marcados: new Set(conCel.map((p) => p.id)), paso: 'elegir', i: 0, cola: [], abiertos: 0, saltados: 0 };
+  $('#tanda-title').textContent = titulo || 'WhatsApp en tanda';
+  pintarTanda();
+  $('#dlg-tanda').showModal();
+}
+function pintarTanda() {
+  const body = $('#tanda-body'), foot = $('#tanda-foot');
+  const tpls = (S.config.plantillas || []);
+  if (T.paso === 'elegir') {
+    const n = T.marcados.size;
+    body.innerHTML = `<p class="tanda-ayuda">Elegí a quién escribirle. Se van abriendo <b>de a uno</b>: en cada WhatsApp ves el mensaje armado y vos apretás enviar.</p>
+      <div class="field"><label for="tanda-tpl">Mensaje</label><div class="select"><select id="tanda-tpl"><option value="auto"${T.tpl === 'auto' ? ' selected' : ''}>Automático según cada caso</option>${tpls.map((t) => `<option value="${esc(t.id)}"${T.tpl === t.id ? ' selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></div></div>
+      <div class="tanda-todos"><label class="chk"><input type="checkbox" id="tanda-todos"${n === T.lista.filter((p) => p.celular).length ? ' checked' : ''}> Todos los que tienen celular</label><span class="muted">${n} elegido${n === 1 ? '' : 's'}</span></div>
+      <ul class="tanda-lista">${T.lista.map((p) => `<li class="${p.celular ? '' : 'sin'}"><label class="chk"><input type="checkbox" data-tp="${p.id}"${T.marcados.has(p.id) ? ' checked' : ''}${p.celular ? '' : ' disabled'}>
+        <span class="tl-n"><b>${esc(nombre(p))}</b><small>${esc([p.compania, p.vig_fin ? (p.dias < 0 ? 'venció ' : 'vence ') + fmtFecha(p.vig_fin) : ''].filter(Boolean).join(' · '))}</small></span></label>
+        <span class="tl-c">${p.celular ? celdaSeg(p) : '<span class="muted">Sin celular</span>'}</span></li>`).join('')}</ul>`;
+    foot.innerHTML = `<button type="button" class="btn" id="tanda-cancel">Cancelar</button><button type="button" class="btn solid" id="tanda-ir"${n ? '' : ' disabled'}>${icon('chat')}Empezar con ${n}</button>`;
+  } else if (T.paso === 'enviar') {
+    const p = T.cola[T.i], r = numeroWA(p.celular), t = plantillaPara(T.tpl, p, T.modo);
+    T.motivo = t.id;
+    body.innerHTML = `<div class="tanda-prog" aria-live="polite"><b>${T.i + 1}</b> de ${T.cola.length}<i style="--w:${Math.round((T.i) * 100 / T.cola.length)}%"></i></div>
+      <p class="tanda-para">Para <b>${esc(nombre(p))}</b> · ${esc(r.mostrar)}${r.ok ? '' : ' <span class="err aviso" style="display:inline">· el número parece incompleto</span>'}</p>
+      <div class="field"><label for="tanda-texto">Mensaje <span class="opt">(lo podés cambiar)</span></label><textarea id="tanda-texto" rows="6" maxlength="1500">${esc(armarMensaje(t.texto, p, nombreSaludo(p)))}</textarea></div>
+      <small class="err" id="tanda-err"></small>`;
+    foot.innerHTML = `<button type="button" class="link" id="tanda-fin" style="margin-right:auto">Terminar</button><button type="button" class="btn" id="tanda-saltar">Saltar</button><button type="button" class="btn solid" id="tanda-abrir">${icon('chat')}Abrir WhatsApp${T.i + 1 < T.cola.length ? ' y seguir' : ''}</button>`;
+  } else {
+    body.innerHTML = `<div class="tanda-fin"><b>Listo</b><p>Abriste <b>${T.abiertos}</b> chat${T.abiertos === 1 ? '' : 's'}${T.saltados ? ` y salteaste ${T.saltados}` : ''}. Acordate de enviar cada mensaje en WhatsApp.</p><p class="muted">Los que abriste quedaron anotados como «Avisado».</p></div>`;
+    foot.innerHTML = '<button type="button" class="btn solid" id="tanda-cerrar">Cerrar</button>';
+  }
+}
+async function tandaAbrir() {
+  const p = T.cola[T.i], texto = $('#tanda-texto').value.trim();
+  try {
+    await api('/api/abrir-url', { url: urlWA(numeroWA(p.celular).num, texto) });
+    await api('/api/aviso', { ids: [p.id], motivo: T.motivo });
+    T.abiertos++;
+    tandaSiguiente();
+  } catch (e) { $('#tanda-err').textContent = e.message; }
+}
+function tandaSiguiente() {
+  if (T.i + 1 < T.cola.length) { T.i++; pintarTanda(); $('#tanda-texto').focus(); }
+  else { T.paso = 'fin'; pintarTanda(); cargar(); }
+}
+function eventosTanda() {
+  const d = $('#dlg-tanda');
+  d.addEventListener('click', async (e) => {
+    const id = e.target.closest('button') && e.target.closest('button').id;
+    if (id === 'tanda-cancel' || id === 'tanda-cerrar') { d.close(); return; }
+    if (id === 'tanda-ir') { T.cola = T.lista.filter((p) => T.marcados.has(p.id)); T.paso = 'enviar'; T.i = 0; pintarTanda(); $('#tanda-texto').focus(); return; }
+    if (id === 'tanda-abrir') { tandaAbrir(); return; }
+    if (id === 'tanda-saltar') { T.saltados++; tandaSiguiente(); return; }
+    if (id === 'tanda-fin') { T.paso = 'fin'; pintarTanda(); cargar(); }
+  });
+  d.addEventListener('change', (e) => {
+    if (e.target.id === 'tanda-tpl') T.tpl = e.target.value;
+    else if (e.target.id === 'tanda-todos') { T.marcados = new Set(e.target.checked ? T.lista.filter((p) => p.celular).map((p) => p.id) : []); pintarTanda(); }
+    else if (e.target.dataset.tp) { const id = Number(e.target.dataset.tp); e.target.checked ? T.marcados.add(id) : T.marcados.delete(id); pintarTanda(); }
+  });
+}
+
+/* ---------- Comisiones: pestañas, sin pagar, exportar y liquidación ---------- */
+function datosCom() {
+  const per = periodosCobro();
+  const meses = [...new Set(per.map((x) => x.mes).filter(Boolean))].sort().reverse();
+  if (S.comMes === undefined || (S.comMes !== 'todos' && !meses.includes(S.comMes))) S.comMes = meses.includes(toISO(hoy()).slice(0, 7)) ? toISO(hoy()).slice(0, 7) : 'todos';
+  const sel = S.comMes, enSel = (x) => sel === 'todos' || x.mes === sel;
+  const filas = per.filter((x) => enSel(x) && (x.prima != null || x.pagada));
+  const suma = (arr) => arr.reduce((s, x) => s + (x.comision || 0), 0);
+  const grupos = {};
+  filas.forEach((x) => { const k = x.compania || '(sin compañía)'; const g = (grupos[k] = grupos[k] || { n: 0, prima: 0, pag: 0, pend: 0 }); g.n++; g.prima += x.prima || 0; if (x.pagada) g.pag += x.comision || 0; else g.pend += x.comision || 0; });
+  return { per, meses, sel, enSel, filas, suma, grupos };
+}
+function tabsCom() {
+  return `<div class="views com-tabs" role="group" aria-label="Secciones de comisiones">${[['resumen', 'Resumen'], ['sinpagar', 'Sin pagar'], ['liq', 'Liquidación de la compañía']].map(([k, t]) => `<button type="button" data-comtab="${k}" aria-pressed="${S.comTab === k}">${t}</button>`).join('')}</div>`;
+}
+function selectorMes(d) {
+  return `<div class="com-bar"><label for="com-mes">Período</label><div class="select"><select id="com-mes"><option value="todos"${d.sel === 'todos' ? ' selected' : ''}>Todos los meses</option>${d.meses.map((m) => `<option value="${m}"${m === d.sel ? ' selected' : ''}>${esc(mesTxt(m))}</option>`).join('')}</select></div>
+    <span class="muted">Se cuenta por el mes en que empieza cada período de la póliza.</span></div>`;
+}
+function sinPagarLista() {
+  const t = toISO(hoy());
+  return S.polizas.filter((p) => nv(p.prima) != null && !p.pagada && (!p.vig_inicio || p.vig_inicio <= t))
+    .map((p) => ({ ...p, sinPagarDias: p.vig_inicio ? Math.round((hoy() - new Date(p.vig_inicio + 'T00:00:00')) / 86400000) : null }))
+    .sort((a, b) => (b.sinPagarDias ?? -1) - (a.sinPagarDias ?? -1) || cmp(a.asegurado, b.asegurado));
+}
+function renderSinPagar() {
+  const min = S.sinPagarMin || 0;
+  const todas = sinPagarLista();
+  const lista = todas.filter((p) => (p.sinPagarDias ?? 0) >= min);
+  const monto = lista.reduce((s, p) => s + (nv(p.prima) || 0), 0);
+  const com = lista.reduce((s, p) => { const c = pctCompania(p.compania); return s + (c != null ? (nv(p.prima) || 0) * c / 100 : 0); }, 0);
+  $('#com-body').innerHTML = `${tabsCom()}
+    <p class="com-ayuda">Pólizas que <b>ya empezaron</b>, tienen el valor cargado y todavía no figuran como pagadas. Las que no tienen valor cargado no aparecen acá.</p>
+    <div class="com-bar"><label for="sp-min">Mostrar</label><div class="select"><select id="sp-min">${[[0, 'Todas las que no pagaron'], [5, 'Hace 5 días o más'], [10, 'Hace 10 días o más'], [20, 'Hace 20 días o más']].map(([v, t]) => `<option value="${v}"${v === min ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
+      <button type="button" class="btn solid sp-tanda" data-sp-tanda${lista.some((p) => p.celular) ? '' : ' disabled'}>${icon('chat')}WhatsApp en tanda</button></div>
+    <div class="com-cards dos"><div class="com-card warn"><span>Sin pagar</span><b>${plata(monto)}</b><small>${lista.length} póliza${lista.length === 1 ? '' : 's'}</small></div>
+      <div class="com-card"><span>Tu comisión en juego</span><b>${plata(com)}</b><small>lo que no cobrás si no pagan</small></div></div>
+    ${lista.length ? `<div class="card"><table class="com-table"><thead><tr><th>Asegurado</th><th>Compañía</th><th>Empezó</th><th class="r">Sin pagar hace</th><th class="r">Valor</th><th>Aviso</th><th><span class="sr-only">Acciones</span></th></tr></thead><tbody>
+      ${lista.slice(0, 300).map((p) => `<tr><td><span class="name">${esc(nombre(p))}</span></td><td>${esc(p.compania || '—')}</td><td class="num">${p.vig_inicio ? fmtFecha(p.vig_inicio) : '—'}</td>
+        <td class="r${(p.sinPagarDias ?? 0) >= 20 ? ' mal' : (p.sinPagarDias ?? 0) >= 10 ? ' ojo' : ''}">${p.sinPagarDias == null ? '—' : p.sinPagarDias === 0 ? 'hoy' : dd(p.sinPagarDias)}</td><td class="r">${plata(nv(p.prima))}</td><td>${celdaSeg(p)}</td>
+        <td class="a">${p.celular ? `<button type="button" class="icon-btn" data-sp-wa="${p.id}" aria-label="WhatsApp de cobro a ${esc(nombre(p))}" title="WhatsApp de cobro">${icon('chat')}</button>` : ''}<button type="button" class="btn" data-pago="${p.id}" data-v="1">Marcar pagada</button></td></tr>`).join('')}
+    </tbody></table></div>` : `<div class="empty-com"><b>${todas.length ? 'Nadie con tanto tiempo sin pagar.' : 'No hay pólizas sin pagar con valor cargado.'}</b><p>${todas.length ? 'Probá con «Todas las que no pagaron».' : 'Cuando cargues el valor de las pólizas, las que no pagaron aparecen acá.'}</p></div>`}`;
+}
+async function exportarComisiones(formato) {
+  const d = datosCom();
+  if (!d.filas.length) { say('warn', 'No hay comisiones para exportar en este período.'); return; }
+  const ext = formato === 'pdf' ? 'pdf' : 'xlsx';
+  const cuerpo = {
+    formato, titulo: `Comisiones · ${d.sel === 'todos' ? 'todos los meses' : mesTxt(d.sel)}`,
+    totales: { cobrada: d.suma(d.filas.filter((x) => x.pagada)), pendiente: d.suma(d.filas.filter((x) => !x.pagada)) },
+    por_compania: Object.entries(d.grupos).map(([c, g]) => ({ compania: c, n: g.n, valor: g.prima, pct: pctCompania(c), cobrada: g.pag, pendiente: g.pend })),
+    filas: d.filas.map((x) => ({ asegurado: x.asegurado, compania: x.compania, desde: x.inicio ? fmtFecha(x.inicio) : '', valor: x.prima, pct: x.pct, comision: x.comision, pagada: x.pagada, pagada_el: x.pagada_el ? fmtFecha(x.pagada_el) : '' })),
+  };
+  let handle = null;
+  if (window.showSaveFilePicker) {
+    try { handle = await window.showSaveFilePicker({ suggestedName: `comisiones_${toISO(hoy()).replaceAll('-', '')}.${ext}`, types: [{ description: formato === 'pdf' ? 'PDF' : 'Excel', accept: { [formato === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']: ['.' + ext] } }] }); }
+    catch (e) { if (e.name === 'AbortError') return; handle = null; }
+  }
+  try {
+    say('ok', 'Preparando archivo…', 30000);
+    const { blob, name } = await api('/api/comisiones/export', cuerpo, { blob: true });
+    if (handle) { const w = await handle.createWritable(); await w.write(blob); await w.close(); say('ok', `${formato === 'pdf' ? 'PDF' : 'Excel'} guardado: ${handle.name}`); }
+    else { const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove(); say('ok', 'Archivo listo: revisá tu carpeta de Descargas.'); }
+  } catch (e) { falla(e); }
+}
+
+/* Liquidación: se lee el Excel de la compañía y se compara con lo que el programa calcula. Nada se modifica. */
+const claveNro = (s) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^0+/, '');
+const importeCelda = (v) => (typeof v === 'number' ? v : parseAR(v));
+function renderLiq() {
+  const d = datosCom();
+  const L = S.liq || {};
+  const mapa = L.datos ? ['poliza', 'asegurado', 'patente', 'importe'] : [];
+  const opc = (campo, req) => `<div class="field"><label for="lq-${campo}">${{ poliza: 'N° de póliza', asegurado: 'Asegurado', patente: 'Patente', importe: 'Importe de la comisión' }[campo]}${req ? '' : ' <span class="opt">(opcional)</span>'}</label><div class="select"><select id="lq-${campo}" data-lq="${campo}">${req ? '' : '<option value="">No usar</option>'}${L.datos.encabezados.map((h, i) => `<option value="${i}"${L.mapa[campo] === i ? ' selected' : ''}>${esc(h || '(columna ' + (i + 1) + ')')}</option>`).join('')}</select></div></div>`;
+  $('#com-body').innerHTML = `${tabsCom()}
+    <p class="com-ayuda">Subí el Excel que te manda la compañía con lo que te liquidó. El programa lo compara con lo que calculó y te marca diferencias y pólizas que no aparecen. <b>No cambia ningún dato.</b></p>
+    <div class="com-bar"><label for="com-mes">Pagos del cliente en</label><div class="select"><select id="com-mes"><option value="todos"${d.sel === 'todos' ? ' selected' : ''}>Todos los meses</option>${d.meses.map((m) => `<option value="${m}"${m === d.sel ? ' selected' : ''}>${esc(mesTxt(m))}</option>`).join('')}</select></div><span class="muted">Sirve para avisarte qué pagos del cliente no aparecen en la liquidación.</span></div>
+    <div class="liq-paso"><div class="field"><label for="lq-cia">Compañía</label><div class="select"><select id="lq-cia"><option value="">Elegí la compañía</option>${S.companias.map((c) => `<option${c === L.cia ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div></div>
+      <button type="button" class="btn" id="lq-archivo">${icon('upload')}${L.datos ? 'Elegir otro Excel' : 'Elegir el Excel de la liquidación'}</button><input type="file" id="lq-input" accept=".xlsx,.xlsm" hidden>
+      ${L.datos ? `<span class="muted">${esc(L.nombre)} · ${L.datos.total_filas} filas</span>` : ''}</div>
+    ${L.datos ? `<div class="liq-mapa">${opc('poliza', true)}${opc('importe', true)}${opc('asegurado', false)}${opc('patente', false)}</div>
+      <div class="liq-ok"><button type="button" class="btn solid" id="lq-comparar"${L.cia ? '' : ' disabled'}>Comparar con mis pólizas</button>${L.cia ? '' : '<span class="muted">Elegí primero la compañía.</span>'}</div>` : ''}
+    <div id="lq-res">${L.res ? htmlLiq(L.res) : ''}</div>`;
+}
+function compararLiquidacion() {
+  const L = S.liq, d = datosCom(), m = L.mapa;
+  const cia = L.cia.toLowerCase();
+  const pols = S.polizas.filter((p) => (p.compania || '').toLowerCase() === cia);
+  const porNro = new Map(), porPat = new Map(), porNom = new Map();
+  const nrosExtra = {};
+  (S.renovaciones || []).forEach((r) => { (nrosExtra[r.poliza_id] = nrosExtra[r.poliza_id] || []).push(r.nro_ant, r.nro_nuevo); });
+  pols.forEach((p) => {
+    [p.nro_poliza, ...(nrosExtra[p.id] || [])].map(claveNro).filter(Boolean).forEach((k) => { if (!porNro.has(k)) porNro.set(k, new Set()); porNro.get(k).add(p.id); });
+    const kp = norm(p.patente); if (kp) { if (!porPat.has(kp)) porPat.set(kp, new Set()); porPat.get(kp).add(p.id); }
+    const kn = claveCliente(p); if (kn) { if (!porNom.has(kn)) porNom.set(kn, new Set()); porNom.get(kn).add(p.id); }
+  });
+  const unico = (set) => (set && set.size === 1 ? [...set][0] : null);
+  const filasP = d.per;                                   // para emparejar se miran todos los períodos de la póliza
+  const res = { ok: [], dif: [], sinDato: [], noEncontradas: [], faltan: [], liquidado: 0 };
+  const usados = new Set();
+  L.datos.filas.forEach((f, idx) => {
+    const imp = importeCelda(f[m.importe]);
+    if (imp == null) return;
+    let pid = null;
+    if (m.poliza != null) pid = unico(porNro.get(claveNro(f[m.poliza])));
+    if (pid == null && m.patente != null) pid = unico(porPat.get(norm(f[m.patente])));
+    if (pid == null && m.asegurado != null) pid = unico(porNom.get(normEsp(f[m.asegurado]).split(' ').filter(Boolean).sort().join(' ')));
+    const desc = [m.poliza != null ? f[m.poliza] : '', m.asegurado != null ? f[m.asegurado] : ''].filter((x) => x !== '' && x != null).join(' · ');
+    res.liquidado += imp;
+    if (pid == null) { res.noEncontradas.push({ desc, imp }); return; }
+    usados.add(pid);
+    const p = S.polizas.find((x) => x.id === pid);
+    const suyos = filasP.filter((x) => x.id === pid && x.comision != null);
+    const pagos = suyos.filter((x) => x.pagada);
+    const exacto = pagos.find((x) => Math.abs(x.comision - imp) <= 1);          // si algún pago coincide, ese es
+    const elegido = exacto || [...pagos].sort((a, b) => String(b.pagada_el).localeCompare(String(a.pagada_el)))[0] || suyos.find((x) => x.actual);
+    const esperado = elegido ? elegido.comision : null;
+    const item = { id: pid, nombre: nombre(p), desc, imp, esperado, sinPagar: !pagos.length };
+    if (esperado == null) res.sinDato.push(item);
+    else if (Math.abs(imp - esperado) <= 1) res.ok.push(item);
+    else res.dif.push({ ...item, dif: imp - esperado });
+  });
+  // Lo que el cliente pagó en el mes elegido y la compañía no liquidó (los períodos ya emparejados con una línea no cuentan)
+
+  const delMes = (x) => d.sel === 'todos' || String(x.pagada_el || '').slice(0, 7) === d.sel;
+  pols.forEach((p) => filasP.filter((x) => x.id === p.id && x.pagada && x.comision != null && delMes(x) && !usados.has(p.id))
+    .forEach((x) => res.faltan.push({ id: p.id, nombre: nombre(p), esperado: x.comision })));
+
+  L.res = res;
+  $('#lq-res').innerHTML = htmlLiq(res);
+}
+function htmlLiq(r) {
+  const tabla = (tit, cls, cab, filas) => (filas.length ? `<h3 class="liq-h ${cls}">${tit} <span>${filas.length}</span></h3><div class="card"><table class="com-table"><thead><tr>${cab.map((c, i) => `<th${i > 0 && c.r ? ' class="r"' : ''}>${c.t}</th>`).join('')}</tr></thead><tbody>${filas.join('')}</tbody></table></div>` : '');
+  const faltaTot = r.faltan.reduce((s, x) => s + x.esperado, 0);
+  return `<div class="com-cards cuatro"><div class="com-card ok"><span>Coinciden</span><b>${r.ok.length}</b><small>sin diferencia</small></div><div class="com-card${r.dif.length ? ' warn' : ''}"><span>Con diferencia</span><b>${r.dif.length}</b><small>revisalas</small></div>
+    <div class="com-card${r.noEncontradas.length ? ' warn' : ''}"><span>No encontradas</span><b>${r.noEncontradas.length}</b><small>en tus pólizas</small></div><div class="com-card${r.faltan.length ? ' warn' : ''}"><span>No liquidadas</span><b>${r.faltan.length}</b><small>${r.faltan.length ? plata(faltaTot) + ' que te faltarían' : 'todo lo pagado aparece'}</small></div></div>
+    <p class="com-ayuda">La compañía liquidó en total <b>${plata(r.liquidado)}</b>.</p>
+    ${tabla('Con diferencia', 'mal', [{ t: 'Asegurado' }, { t: 'En la liquidación' }, { t: 'Liquidó', r: 1 }, { t: 'Te corresponde', r: 1 }, { t: 'Diferencia', r: 1 }],
+      r.dif.map((x) => `<tr><td><span class="name">${esc(x.nombre)}</span>${x.sinPagar ? ' <span class="st porvencer">sin pagar en tu sistema</span>' : ''}</td><td>${esc(x.desc)}</td><td class="r">${plata(x.imp)}</td><td class="r">${plata(x.esperado)}</td><td class="r ${x.dif < 0 ? 'mal' : 'ok'}">${x.dif > 0 ? '+' : ''}${plata(x.dif)}</td></tr>`))}
+    ${tabla('Te faltan: el cliente pagó y no aparecen en la liquidación', 'ojo', [{ t: 'Asegurado' }, { t: 'Te corresponde', r: 1 }], r.faltan.map((x) => `<tr><td><span class="name">${esc(x.nombre)}</span></td><td class="r">${plata(x.esperado)}</td></tr>`))}
+    ${tabla('En la liquidación pero no encontradas en tus pólizas', 'ojo', [{ t: 'Línea de la liquidación' }, { t: 'Liquidó', r: 1 }], r.noEncontradas.map((x) => `<tr><td>${esc(x.desc || '(sin datos)')}</td><td class="r">${plata(x.imp)}</td></tr>`))}
+    ${tabla('No pude calcular lo que te corresponde', 'ojo', [{ t: 'Asegurado' }, { t: 'Liquidó', r: 1 }], r.sinDato.map((x) => `<tr><td><span class="name">${esc(x.nombre)}</span> <span class="muted">falta el valor o el porcentaje</span></td><td class="r">${plata(x.imp)}</td></tr>`))}
+    ${tabla('Coinciden', 'bien', [{ t: 'Asegurado' }, { t: 'Comisión', r: 1 }], r.ok.map((x) => `<tr><td><span class="name">${esc(x.nombre)}</span></td><td class="r">${plata(x.imp)}</td></tr>`))}`;
+}
+async function leerLiquidacion(ev) {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  say('ok', 'Leyendo el Excel…', 20000);
+  try {
+    const r = await api('/api/liquidacion/leer', file, { raw: true });
+    S.liq = { ...(S.liq || {}), datos: r, nombre: file.name, mapa: { poliza: r.sugerido.poliza ?? null, importe: r.sugerido.importe ?? null, asegurado: r.sugerido.asegurado ?? null, patente: r.sugerido.patente ?? null }, res: null };
+    renderCom();
+    say('ok', 'Revisá que las columnas estén bien elegidas y apretá «Comparar».', 10000);
+  } catch (e) { falla(e); }
+}
+
+/* ---------- Novedades: recorrido paso a paso después de actualizar ---------- */
+const irCom = (tab) => () => { S.comTab = tab; irA('com'); };
+const NOVEDADES = [
+  { v: '1.7.0', pasos: [
+    { t: 'Cargar una póliza desde el PDF', txt: 'En vez de escribir todo, elegís el PDF de la compañía y el programa completa los datos que encuentra.',
+      como: ['Tocá «Cargar desde PDF».', 'Elegí el archivo.', 'Revisá los campos que se completaron: los dorados se leyeron del PDF y los naranjas son dudosos, controlalos.', 'Guardá. El PDF queda adjunto a la póliza.'], ir: () => irA('polizas'), foco: '#btn-pdf' },
+    { t: 'El porcentaje de cada compañía', txt: 'Cargás una sola vez cuánto te paga cada compañía; después las comisiones se calculan solas.',
+      como: ['En esta pantalla, escribí el porcentaje en la fila de cada compañía (por ejemplo 12,5).', 'Se guarda solo al salir del casillero.'], ir: () => irA('comp'), foco: '#page-comp .card' },
+    { t: 'El valor y si el cliente pagó', txt: 'Cada póliza tiene su valor y una casilla «El cliente ya pagó». Solo lo pagado cuenta como cobrado.',
+      como: ['Abrí o creá una póliza.', 'En «Cobertura» escribí el Valor.', 'Cuando el cliente pague, tildá «El cliente ya pagó» (también se puede desde la ficha).'], ir: () => irA('polizas'), foco: '#btn-nueva' },
+    { t: 'Comisiones del mes', txt: 'Te muestra cuánto ya cobraste, cuánto falta que paguen y el total si pagan todos, por mes y por compañía.',
+      como: ['Elegí el mes arriba.', 'Mirá las tres tarjetas y la tabla por compañía.', 'Abajo está el detalle de cada póliza.'], ir: irCom('resumen'), foco: '#com-body .com-cards' },
+    { t: 'Vencimientos próximos, cuando lo necesites', txt: 'El cuadro de vencimientos ya no se abre solo: aparece cuando apretás este botón.',
+      como: ['Tocá «Vencimientos próximos». El numerito te dice cuántos hay.'], ir: () => irA('polizas'), foco: '#btn-alertas' } ] },
+  { v: '1.8.0', pasos: [
+    { t: 'Seguros que no son de vehículos', txt: 'Ahora podés cargar hogar, vida, comercio y otros, con una descripción de lo asegurado en lugar de la patente.',
+      como: ['Tocá «Nueva póliza».', 'Arriba del formulario elegí «Tipo de seguro».', 'En vez de «Vehículo» aparece «Bien asegurado»: escribí la dirección o una descripción.'], ir: () => irA('polizas'), foco: '#btn-nueva' },
+    { t: 'Quiénes todavía no pagaron', txt: 'Una lista de las pólizas que ya empezaron, tienen valor cargado y no figuran como pagadas, con los días que pasaron.',
+      como: ['Entrá a «Sin pagar».', 'Filtrá por «hace 5, 10 o 20 días o más».', 'Tocá el globito de cada fila para mandarle el recordatorio, o «Marcar pagada» cuando pague.'], ir: irCom('sinpagar'), foco: '#com-body .com-cards' },
+    { t: 'WhatsApp a muchos, de a uno', txt: 'Armás la lista de a quién avisar y se van abriendo los chats uno por uno, con el mensaje ya escrito. Vos mirás y enviás.',
+      como: ['Tocá «WhatsApp en tanda».', 'Destildá a quien no quieras molestar y elegí el mensaje (o dejá «Automático»).', 'Apretá «Empezar», revisá cada mensaje y tocá «Abrir WhatsApp y seguir».'], ir: () => irA('venc'), foco: '#btn-tanda-venc' },
+    { t: 'Seguimiento de cada aviso', txt: 'Cada cliente queda como «Sin avisar», «Avisado», «Respondió» o «No renueva», y ves qué porcentaje renueva.',
+      como: ['Al mandar un WhatsApp desde el programa queda «Avisado» solo.', 'En la ficha del cliente, sección «Seguimiento», cambiás el estado a mano.', 'Tildá «Solo los que todavía no avisé» para no repetir.'], ir: () => irA('venc'), foco: '#v-filters' },
+    { t: 'Sacar las comisiones a Excel o PDF', txt: 'Para pasarle a tu contador o guardar el mes: sale con el detalle y el total por compañía.',
+      como: ['Elegí el mes en «Resumen».', 'Tocá «Excel» o «PDF» arriba a la derecha.', 'Elegí dónde guardarlo.'], ir: irCom('resumen'), foco: '#com-exp' },
+    { t: 'Controlar lo que te liquida la compañía', txt: 'Subís el Excel de la compañía y el programa lo compara con lo que calculó: te marca diferencias y pólizas que faltan. No cambia ningún dato.',
+      como: ['Entrá a «Liquidación de la compañía».', 'Elegí la compañía y el Excel que te mandó.', 'Confirmá qué columna es cada cosa y tocá «Comparar con mis pólizas».'], ir: irCom('liq'), foco: '#com-body .com-tabs' } ] },
+];
+const vNum = (v) => String(v || '0').split('.').reduce((a, n) => a * 1000 + (Number(n) || 0), 0);
+let TOUR = null;
+const novedadesPendientes = () => NOVEDADES.filter((n) => vNum(n.v) > vNum(S.config.version_vista) && vNum(n.v) <= vNum(S.version));
+async function marcarVista() {
+  S.config.version_vista = S.version;
+  try { await api('/api/config', { config: { version_vista: S.version } }); } catch { /* si falla, la invitación vuelve a salir la próxima vez */ }
+}
+async function revisarNovedades() {
+  if (!S.config || !S.version) return;
+  if (!S.config.version_vista) { await marcarVista(); return; }                // instalación nueva: no hay nada «nuevo» que mostrar
+  const pend = novedadesPendientes();
+  if (!pend.length) return;
+  $('#nov-title').textContent = `Siner se actualizó a la versión ${S.version}`;
+  $('#nov-sub').textContent = 'Hay cosas nuevas. Te muestro cada una, paso por paso, en el lugar donde están:';
+  $('#nov-list').innerHTML = pend.flatMap((n) => n.pasos).map((p) => `<li>${esc(p.t)}</li>`).join('');
+  $('#dlg-nov').showModal();
+}
+function empezarTour(todo) {
+  const pend = todo ? NOVEDADES : novedadesPendientes();
+  const pasos = (pend.length ? pend : NOVEDADES).flatMap((n) => n.pasos);
+  TOUR = { pasos, i: 0 };
+  $('#tour').hidden = false;
+  pasoTour();
+}
+function pasoTour() {
+  const p = TOUR.pasos[TOUR.i];
+  $$('.tour-foco').forEach((e) => e.classList.remove('tour-foco'));
+  p.ir();
+  $('#tour-paso').textContent = `Novedad ${TOUR.i + 1} de ${TOUR.pasos.length}`;
+  $('#tour-t').textContent = p.t;
+  $('#tour-txt').textContent = p.txt;
+  $('#tour-como').innerHTML = p.como.map((c) => `<li>${esc(c)}</li>`).join('');
+  $('#tour-barra').style.width = Math.round((TOUR.i + 1) * 100 / TOUR.pasos.length) + '%';
+  $('#tour-ant').disabled = TOUR.i === 0;
+  $('#tour-sig').textContent = TOUR.i === TOUR.pasos.length - 1 ? 'Terminar' : 'Siguiente';
+  const n = TOUR.i;
+  requestAnimationFrame(() => {
+    const e = TOUR && TOUR.i === n ? $(p.foco) : null;
+    if (e) { e.classList.add('tour-foco'); e.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+  });
+}
+function cerrarTour() {
+  $$('.tour-foco').forEach((e) => e.classList.remove('tour-foco'));
+  $('#tour').hidden = true;
+  TOUR = null;
+  irA('polizas');
+}
+function eventosTour() {
+  $('#nov-no').addEventListener('click', () => { $('#dlg-nov').close(); marcarVista(); });
+  $('#nov-si').addEventListener('click', () => { $('#dlg-nov').close(); marcarVista(); empezarTour(false); });
+  $('#tour-salir').addEventListener('click', cerrarTour);
+  $('#tour-ant').addEventListener('click', () => { if (TOUR.i > 0) { TOUR.i--; pasoTour(); } });
+  $('#tour-sig').addEventListener('click', () => { if (TOUR.i < TOUR.pasos.length - 1) { TOUR.i++; pasoTour(); } else cerrarTour(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && TOUR && !document.querySelector('dialog[open]')) cerrarTour(); });
 }
 
 /* ---------- Compañías ---------- */
@@ -1648,6 +2013,7 @@ function ubicarMenu(menu, btn) {
 function menuMas() {
   const vis = new Set(columnasPol(false).map((c) => c.k));
   $('#menu-mas').innerHTML = `<button type="button" data-mas="importar"><b>Importar desde Excel</b><span>Suma pólizas nuevas sin duplicar</span></button>
+    <button type="button" data-mas="novedades"><b>Qué hay de nuevo</b><span>Una guía paso por paso de las últimas mejoras</span></button>
     <button type="button" data-mas="actualizar"><b>Buscar actualizaciones</b><span>Necesita internet; el resto del programa no</span></button><hr>
     <p class="menu-title">Columnas de la tabla</p>`
     + COLS.filter((c) => c.k !== 'estado').map((c) => `<label><input type="checkbox" data-col="${c.k}" ${vis.has(c.k) ? 'checked' : ''}><span>${esc(c.t)}</span></label>`).join('')
@@ -1661,6 +2027,25 @@ function eventos() {
   document.addEventListener('click', (e) => { const l = e.target.closest('[data-ir]'); if (l) irA(l.dataset.ir); });
   $('#btn-nueva').addEventListener('click', () => abrirForm());
   $('#btn-alertas').addEventListener('click', abrirAlertas);
+  $('#btn-tanda-venc').addEventListener('click', () => abrirTanda(filasVenc(), 'venc', 'WhatsApp en tanda · vencimientos'));
+  $('#v-sinavisar').addEventListener('change', (e) => { S.soloSinAvisar = e.target.checked; PAG.v = 0; render(); });
+  eventosTanda();
+  eventosTour();
+  FM().ramo.addEventListener('change', aplicarRamoForm);
+  $('#page-com').addEventListener('click', (e) => {
+    const t = e.target.closest('[data-comtab]'); if (t) { S.comTab = t.dataset.comtab; renderCom(); return; }
+    const x = e.target.closest('[data-com-exp]'); if (x) { exportarComisiones(x.dataset.comExp); return; }
+    if (e.target.closest('[data-sp-tanda]')) { const m = S.sinPagarMin || 0; abrirTanda(sinPagarLista().filter((p) => (p.sinPagarDias ?? 0) >= m), 'cobro', 'WhatsApp en tanda · recordatorio de pago'); return; }
+    const w = e.target.closest('[data-sp-wa]'); if (w) { abrirWA(Number(w.dataset.spWa), 'cobro'); return; }
+    if (e.target.closest('#lq-archivo')) { $('#lq-input').click(); return; }
+    if (e.target.closest('#lq-comparar')) compararLiquidacion();
+  });
+  $('#page-com').addEventListener('change', (e) => {
+    if (e.target.id === 'sp-min') { S.sinPagarMin = Number(e.target.value); renderCom(); }
+    else if (e.target.id === 'lq-input') leerLiquidacion(e);
+    else if (e.target.id === 'lq-cia') { S.liq = { ...(S.liq || {}), cia: e.target.value, res: null }; renderCom(); }
+    else if (e.target.dataset.lq) { S.liq.mapa[e.target.dataset.lq] = e.target.value === '' ? null : Number(e.target.value); S.liq.res = null; $('#lq-res').innerHTML = ''; }
+  });
   $('#btn-pdf').addEventListener('click', () => $('#pdf-input').click());
   $('#pdf-input').addEventListener('change', leerPdf);
   $('#form').addEventListener('click', (e) => {
@@ -1819,6 +2204,7 @@ function eventos() {
   $('#menu-mas').addEventListener('click', (e) => {
     if (e.target.closest('[data-mas="importar"]')) { $('#menu-mas').hidePopover(); $('#file-import').click(); }
     else if (e.target.closest('[data-mas="actualizar"]')) { $('#menu-mas').hidePopover(); buscarActualizacion(); }
+    else if (e.target.closest('[data-mas="novedades"]')) { $('#menu-mas').hidePopover(); empezarTour(true); }
   });
   $('#menu-mas').addEventListener('change', (e) => {
     const c = e.target.closest('[data-col]'); if (!c) return;
@@ -1865,6 +2251,7 @@ function eventos() {
   try {
     await cargar();
     if (S.respaldo && S.respaldo.error) say('warn', S.respaldo.error, 25000);
+    await revisarNovedades();
   } catch (e) {
     say('err', 'No se pudieron cargar los datos: ' + e.message);
   }
