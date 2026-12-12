@@ -1,4 +1,4 @@
-# Publica una versión nueva en GitHub para que el programa de Mamá se actualice solo.
+﻿# Publica una versión nueva en GitHub para que el programa de Mamá se actualice solo.
 #
 # Uso (desde la carpeta del proyecto, con todo ya commiteado y subido):
 #     powershell -File tools\publicar.ps1 -Version 1.2.0 -Notas "Qué cambió, en una frase"

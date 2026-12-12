@@ -13,6 +13,8 @@ import sys
 import threading
 import time
 import unicodedata
+import socket
+import urllib.error
 import urllib.parse
 import urllib.request
 import hashlib
@@ -33,7 +35,7 @@ STATIC = {"/app.css": "text/css; charset=utf-8", "/app.js": "text/javascript; ch
           "/logo-s.png": "image/png", "/logo-texto.png": "image/png"}
 
 CAMPOS = ["nro_poliza", "asegurado", "patente", "tipo", "marca", "modelo", "email", "celular",
-          "compania", "vig_inicio", "vig_fin", "mios", "trato", "dni", "nacimiento"]
+          "compania", "vig_inicio", "vig_fin", "mios", "trato", "dni", "nacimiento", "prima"]
 
 
 def resolver_db():
@@ -58,7 +60,7 @@ def resolver_db():
 
 
 DB_PATH = resolver_db()
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.7.0"
 REPO = "Toomasmg/gestor-seguros"
 UPDATE = {"comprobado": False, "disponible": False, "version": "", "url": "", "sha": "", "tam": 0, "notas": "", "error": ""}
 VENTANA = None
@@ -194,9 +196,48 @@ def _m6(con):
             con.execute(f"ALTER TABLE polizas ADD COLUMN {nombre} TEXT DEFAULT ''")
 
 
+def _m7(con):
+    """Comisiones: porcentaje por compañía, valor y estado de pago de cada póliza e historial de cobros por período."""
+    if "porcentaje" not in _cols(con, "companias"):
+        con.execute("ALTER TABLE companias ADD COLUMN porcentaje TEXT DEFAULT ''")
+    for nombre, ddl in (("prima", "TEXT DEFAULT ''"), ("pagada", "INTEGER NOT NULL DEFAULT 0"),
+                        ("pagada_el", "TEXT DEFAULT ''"), ("pct_cobrado", "TEXT DEFAULT ''")):
+        if nombre not in _cols(con, "polizas"):
+            con.execute(f"ALTER TABLE polizas ADD COLUMN {nombre} {ddl}")
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS cobros(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, poliza_id INTEGER NOT NULL, inicio TEXT, fin TEXT,
+            prima TEXT, pagada INTEGER NOT NULL DEFAULT 0, pagada_el TEXT, pct_cobrado TEXT);
+        CREATE INDEX IF NOT EXISTS ix_cobros_poliza ON cobros(poliza_id);
+        """)
+
+
+def numero(v):
+    """Lee un importe o porcentaje escrito a la argentina («125.000,50», «$ 8500», «12,5%»). None si no es un número."""
+    s = re.sub(r"[\s$%]|ARS", "", str(v or ""), flags=re.I)
+    if not s or not re.fullmatch(r"\d[\d.,]*", s):
+        return None
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".") if len(s.split(",")) == 2 else s.replace(",", "")
+    elif re.fullmatch(r"\d{1,3}(\.\d{3})+", s):
+        s = s.replace(".", "")
+    try:
+        n = float(s)
+    except ValueError:
+        return None
+    return n if n >= 0 else None
+
+
+def num_txt(n):
+    return "" if n is None else (str(int(n)) if float(n).is_integer() else f"{n:.2f}".rstrip("0").rstrip("."))
+
+
 # Para agregar campos o tablas en una versión futura: sumar acá (N, función). Se aplican en orden, una sola vez,
 # con respaldo automático de la base antes de tocarla.
-MIGRACIONES = [(1, _m1), (2, _m2), (3, _m3), (4, _m4), (5, _m5), (6, _m6)]
+MIGRACIONES = [(1, _m1), (2, _m2), (3, _m3), (4, _m4), (5, _m5), (6, _m6), (7, _m7)]
 
 
 def migrar(con, path):
@@ -316,9 +357,13 @@ class DB:
     def renovar(self, pid, inicio, fin, nro):
         """La misma póliza pasa a un nuevo período; el anterior queda en el historial."""
         with self.lock:
-            r = self.con.execute("SELECT nro_poliza, vig_inicio, vig_fin FROM polizas WHERE id=?", (int(pid),)).fetchone()
+            r = self.con.execute("SELECT nro_poliza, vig_inicio, vig_fin, prima, pagada, pagada_el, pct_cobrado FROM polizas WHERE id=?", (int(pid),)).fetchone()
             if not r:
                 return False
+            if r["prima"] or r["pagada"]:                      # el cobro del período que termina queda en el historial
+                self.con.execute("INSERT INTO cobros(poliza_id, inicio, fin, prima, pagada, pagada_el, pct_cobrado) VALUES(?,?,?,?,?,?,?)",
+                                 (int(pid), r["vig_inicio"], r["vig_fin"], r["prima"], r["pagada"], r["pagada_el"], r["pct_cobrado"]))
+            self.con.execute("UPDATE polizas SET pagada=0, pagada_el='', pct_cobrado='' WHERE id=?", (int(pid),))
             nro_nuevo = nro if nro else r["nro_poliza"]
             self.con.execute("INSERT INTO renovaciones(poliza_id, hecha_el, inicio_ant, fin_ant, nro_ant, inicio_nuevo, fin_nuevo, nro_nuevo) "
                              "VALUES(?,?,?,?,?,?,?,?)",
@@ -326,6 +371,39 @@ class DB:
             self.con.execute("UPDATE polizas SET vig_inicio=?, vig_fin=?, nro_poliza=? WHERE id=?", (inicio, fin, nro_nuevo, int(pid)))
             self.con.commit()
             return True
+
+    def porcentajes(self):
+        with self.lock:
+            return {r["nombre"]: r["porcentaje"] or "" for r in self.con.execute("SELECT nombre, porcentaje FROM companias")}
+
+    def set_porcentaje(self, nombre, valor):
+        n = numero(valor) if str(valor or "").strip() else None
+        if str(valor or "").strip() and (n is None or n > 100):
+            return False
+        with self.lock:
+            self.con.execute("UPDATE companias SET porcentaje=? WHERE nombre=? COLLATE NOCASE", (num_txt(n), nombre))
+            self.con.commit()
+        return True
+
+    def set_pago(self, pid, pagada, fecha=None):
+        """Marca el período actual como pagado o no. Al pagar queda «congelado» el porcentaje vigente de la compañía."""
+        with self.lock:
+            r = self.con.execute("SELECT compania FROM polizas WHERE id=?", (int(pid),)).fetchone()
+            if not r:
+                return False
+            if pagada:
+                c = self.con.execute("SELECT porcentaje FROM companias WHERE nombre=? COLLATE NOCASE", (r["compania"] or "",)).fetchone()
+                self.con.execute("UPDATE polizas SET pagada=1, pagada_el=?, pct_cobrado=? WHERE id=?",
+                                 (fecha or date.today().isoformat(), (c["porcentaje"] if c else "") or "", int(pid)))
+            else:
+                self.con.execute("UPDATE polizas SET pagada=0, pagada_el='', pct_cobrado='' WHERE id=?", (int(pid),))
+            self.con.commit()
+            return True
+
+    def cobros(self):
+        with self.lock:
+            return [dict(r) for r in self.con.execute(
+                "SELECT c.* FROM cobros c JOIN polizas p ON p.id = c.poliza_id WHERE COALESCE(p.eliminada_el, '') = ''")]
 
     def adjuntos_listar(self):
         with self.lock:
@@ -409,6 +487,7 @@ def limpiar(d):
     out["patente"] = re.sub(r"\s+", "", out["patente"]).upper()
     if re.fullmatch(r"\d[\d.\s-]*", out["dni"]):          # «12.345.678» y «12345678» son el mismo DNI: se guarda sin puntos
         out["dni"] = re.sub(r"\D", "", out["dni"])
+    out["prima"] = num_txt(numero(out["prima"]))                 # un valor ilegible queda vacío; nunca se inventa un número
     for k in ("vig_inicio", "vig_fin", "nacimiento"):          # una fecha vacía o ilegible simplemente queda sin fecha
         try:
             datetime.strptime(out[k], "%Y-%m-%d")
@@ -580,6 +659,223 @@ def importar_xlsx(data):
         db.save(d)
         nuevos += 1
     return {"ok": True, "nuevos": nuevos, "duplicados": dup, "sin_fecha": sin_fecha}
+
+
+# ------------------------------------------------------------------ leer una póliza en PDF (solo propone: nunca guarda)
+_MESES = {m: i for i, m in enumerate(["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+                                      "septiembre", "octubre", "noviembre", "diciembre"], 1)}
+_MESES["setiembre"] = 9
+_RE_FECHA = (r"(\d{1,2})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{4}|\d{2})"
+             r"|(\d{1,2})\s+de\s+(" + "|".join(_MESES) + r")\s+de\s+(\d{4})")
+# Palabras que marcan el comienzo de otro dato: cortan el valor cuando varios datos vienen en la misma línea.
+_CORTE = re.compile(r"\s{2,}|\b(?:dni|d\.n\.i|documento|cuit|cuil|domicilio|direccion|patente|dominio|poliza|vigencia|desde|hasta|"
+                    r"nacimiento|telefono|tel|celular|e-?mail|correo|marca|modelo|tipo|chasis|motor|localidad|provincia|"
+                    r"codigo postal|cp|sexo|estado civil|ocupacion|a[nñ]o)\b\s*[:.\-nºo°]*", re.I)
+_RE_PATENTE = re.compile(r"\b([A-Z]{2}\s?\d{3}\s?[A-Z]{2}|[A-Z]{3}\s?\d{3}|\d{3}\s?[A-Z]{3}|[A-Z]\s?\d{3}\s?[A-Z]{3})\b")
+
+
+def _sin_tilde(s):
+    return "".join(unicodedata.normalize("NFD", c)[0] for c in s)        # misma longitud: sirve para ubicar el texto original
+
+
+def _fecha_pdf(m):
+    try:
+        if m.group(1):
+            d, mes, a = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            a = a + 2000 if a < 100 else a
+        else:
+            d, mes, a = int(m.group(4)), _MESES[m.group(5).lower()], int(m.group(6))
+        return date(a, mes, d)
+    except (ValueError, KeyError):
+        return None
+
+
+def _valores_tras(lineas, etiqueta, cuantas=2):
+    """Lo que sigue a una etiqueta (en su misma línea o en las siguientes), cortado donde empieza otro dato.
+    Devuelve [(valor, línea_de_origen)]."""
+    out = []
+    rx = re.compile(etiqueta, re.I)
+    for i, linea in enumerate(lineas):
+        m = rx.search(_sin_tilde(linea))
+        if not m:
+            continue
+        resto = linea[m.end():]
+        candidatas = [resto] + [lineas[j] for j in range(i + 1, min(i + 1 + cuantas, len(lineas)))]
+        for c in candidatas:
+            c = c.lstrip(" :.-–—\t")
+            corte = _CORTE.search(_sin_tilde(c))
+            if corte and corte.start() > 0:
+                c = c[:corte.start()]
+            elif corte and corte.start() == 0 and not c[:corte.end()].strip():
+                pass
+            c = c.strip(" :.-–—\t|")
+            if c:
+                out.append((c, linea.strip()))
+                break
+    return out
+
+
+def _unico(cands, validar, normalizar=lambda v: v):
+    """De varios candidatos válidos: si todos coinciden, ese; si no, ninguno (queda para que ella elija)."""
+    validos, vistos = [], set()
+    for valor, fuente in cands:
+        v = validar(valor)
+        if v:
+            v = normalizar(v)
+            if v.upper() not in vistos:
+                vistos.add(v.upper())
+                validos.append((v, fuente))
+    return validos
+
+
+def _v_nombre(v):
+    v = re.sub(r"\s+", " ", v).strip(" ,.;")
+    if not (3 <= len(v) <= 60) or re.search(r"\d|@|:", v):
+        return None
+    if re.search(r"\b(poliza|vigencia|seguro|cobertura|asegurad[oa]|tomador|titular|domicilio)\b", _sin_tilde(v), re.I):
+        return None
+    return v if len(re.findall(r"[A-Za-zÁÉÍÓÚÑáéíóúñ]{2,}", v)) >= 2 else None
+
+
+def _v_dni(v):
+    n = re.sub(r"[.\s]", "", v)
+    m = re.match(r"^\d{7,8}\b", n)
+    return m.group(0) if m and re.fullmatch(r"[\d.\s]+", v.split(",")[0].strip()) else None
+
+
+def _v_patente(v):
+    m = _RE_PATENTE.search(v.upper())
+    return re.sub(r"\s+", "", m.group(1)) if m else None
+
+
+def _v_nro(v):
+    m = re.match(r"^([A-Za-z0-9][A-Za-z0-9\-/.]{3,24})", v.strip())
+    return m.group(1).rstrip(".-/") if m and len(re.findall(r"\d", m.group(1))) >= 3 else None
+
+
+def _v_fecha_nac(v):
+    m = re.search(_RE_FECHA, v)
+    d = _fecha_pdf(m) if m else None
+    if d and 16 <= (date.today() - d).days / 365.25 <= 100:
+        return d.isoformat()
+    return None
+
+
+def _v_email(v):
+    m = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", v)
+    return m.group(0).lower() if m else None
+
+
+def _v_tel(v):
+    n = re.sub(r"\D", "", v)
+    if not 8 <= len(n) <= 15 or n.startswith(("0800", "0810", "0600")):
+        return None
+    return re.sub(r"[^\d+\- ()]", "", v).strip()[:25]
+
+
+def _v_corto(v):
+    v = re.sub(r"\s+", " ", v).strip(" ,.;")
+    return v.upper() if 2 <= len(v) <= 40 and not re.search(r"[:@]", v) else None
+
+
+def leer_pdf(data):
+    """Lee el texto de un PDF y PROPONE valores. Cada dato trae de qué línea salió; lo dudoso no se completa.
+    Nada se guarda: la persona revisa y confirma en el formulario."""
+    try:
+        from pypdf import PdfReader
+        lector = PdfReader(io.BytesIO(data))
+        if lector.is_encrypted and not lector.decrypt(""):
+            return {"ok": False, "error": "El PDF tiene contraseña. Sacale la clave o cargá los datos a mano."}
+        paginas = lector.pages[:30]
+        texto = "\n".join((pg.extract_text() or "") for pg in paginas)
+    except Exception:
+        return {"ok": False, "error": "No se pudo leer el archivo. ¿Es un PDF?"}
+    texto = texto.replace("\xa0", " ").replace("\r", "")
+    if len(re.sub(r"\s", "", texto)) < 40:
+        return {"ok": False, "error": "Este PDF es una imagen (escaneado o foto): no tiene texto para leer. Cargá los datos a mano."}
+    lineas = [re.sub(r"[ \t]+", " ", x).strip() for x in texto.split("\n")]
+    lineas = [x for x in lineas if x]
+    plano = _sin_tilde(re.sub(r"[ \t\n]+", " ", texto))
+    campos, alternativas = {}, {}
+
+    def poner(campo, validos, aviso=""):
+        if len(validos) == 1:
+            campos[campo] = {"valor": validos[0][0], "fuente": validos[0][1][:140], "aviso": aviso}
+        elif len(validos) > 1:
+            alternativas[campo] = [{"valor": v, "fuente": f[:140]} for v, f in validos[:4]]
+
+    poner("asegurado", _unico(_valores_tras(lineas, r"\b(?:asegurado|tomador|titular|apellido y nombres?|nombre y apellido)\b\s*[:\-]?", 1), _v_nombre))
+    poner("dni", _unico(_valores_tras(lineas, r"\b(?:d\.?\s?n\.?\s?i\.?|documento(?: de identidad)?|doc\.?)\s*(?:n[ºo°.]*)?\s*[:\-]?", 1), _v_dni))
+    poner("nacimiento", _unico(_valores_tras(lineas, r"\b(?:fecha de nac\w*|f\.? ?nac\w*|nacimiento|nac\.)\s*[:\-]?", 1), _v_fecha_nac))
+    poner("nro_poliza", _unico(_valores_tras(lineas, r"\bpoliza\s*(?:n[ºo°.]*|numero|nro\.?)?\s*[:\-]?|\b(?:n[ºo°.]+|nro\.?|numero)\s*(?:de\s*)?poliza\s*[:\-]?", 1), _v_nro))
+    pat = _unico(_valores_tras(lineas, r"\b(?:patente|dominio|matricula)\s*[:\-]?", 1), _v_patente)
+    if pat:
+        poner("patente", pat)
+    else:
+        sueltas = {re.sub(r"\s+", "", m.group(1)) for m in _RE_PATENTE.finditer(texto.upper()) if re.search(r"[A-Z]", m.group(1)) and re.search(r"\d", m.group(1))}
+        if len(sueltas) == 1:
+            campos["patente"] = {"valor": sueltas.pop(), "fuente": "(sin etiqueta en el documento)", "aviso": "No decía «patente»: confirmala."}
+    poner("email", _unico(_valores_tras(lineas, r"\b(?:e-?mail|correo(?: electronico)?)\s*[:\-]?", 1), _v_email))
+    tel = [(v, f) for v, f in _valores_tras(lineas, r"\b(?:celular|cel\.?|telefono|tel\.?)\s*[:\-]?", 1)
+           if not re.search(r"siniestro|asistencia|atencion|consulta|emergencia|0800", _sin_tilde(f), re.I)]
+    poner("celular", _unico(tel, _v_tel))
+    poner("marca", _unico(_valores_tras(lineas, r"\bmarca\s*[:\-]?", 1), _v_corto))
+    poner("modelo", _unico(_valores_tras(lineas, r"\bmodelo\s*[:\-]?", 1), _v_corto))
+    tipos = _unico(_valores_tras(lineas, r"\b(?:tipo de vehiculo|tipo vehiculo|clase de vehiculo|tipo)\s*[:\-]?", 1),
+                   lambda v: next((n for k, n in (("moto", "Moto"), ("auto", "Auto"), ("sedan", "Auto"), ("pick", "Pick-up"), ("camioneta", "Pick-up"),
+                                                  ("utilitario", "Utilitario"), ("furgon", "Utilitario"), ("camion", "Camión"), ("trailer", "Trailer"))
+                                   if k in _sin_tilde(v).lower()), None))
+    poner("tipo", tipos)
+
+    # Vigencia: dos fechas con sentido (desde / hasta). Si no cierran, no se propone ninguna.
+    def fecha_tras(rotulo):
+        out = []
+        for m in re.finditer(rotulo + r"[\s\S]{0,80}?(?:" + _RE_FECHA + ")", _sin_tilde(texto), re.I):
+            pre = re.match(rotulo, m.group(0), re.I).group(0)
+            f = _fecha_pdf(re.search(_RE_FECHA, m.group(0)[len(pre):]))
+            if f:
+                out.append((f.isoformat(), re.sub(r"\s+", " ", m.group(0))[:140]))
+        return out
+    ini = _unico(fecha_tras(r"(?:vigencia\s*)?(?:desde|inicio(?: de vigencia)?)"), lambda v: v)
+    fin = _unico(fecha_tras(r"(?:vigencia\s*)?(?:hasta|fin(?: de vigencia)?|vencimiento|vence)"), lambda v: v)
+    if not ini and not fin:                                   # «Vigencia: 01/12/2026 al 01/03/2027»
+        for m in re.finditer(r"vigencia\s*[:\-]?\s*(" + _RE_FECHA + r")\s*(?:al|a|-|–)\s*(" + _RE_FECHA + ")", _sin_tilde(texto), re.I):
+            d1, d2 = (_fecha_pdf(re.search(_RE_FECHA, m.group(i))) for i in (1, 1 + 1 + _RE_FECHA.count("(") ))
+            if d1 and d2:
+                ini = [(d1.isoformat(), re.sub(r"\s+", " ", m.group(0))[:140])]
+                fin = [(d2.isoformat(), re.sub(r"\s+", " ", m.group(0))[:140])]
+                break
+    if len(ini) == 1 and len(fin) == 1:
+        dias = (date.fromisoformat(fin[0][0]) - date.fromisoformat(ini[0][0])).days
+        if 20 <= dias <= 800:
+            poner("vig_inicio", ini)
+            poner("vig_fin", fin)
+        else:                                                 # fin antes del inicio o un período absurdo: no se propone nada
+            campos["_vigencia_dudosa"] = {"valor": f"{ini[0][0]} → {fin[0][0]}", "fuente": ini[0][1], "aviso": ""}
+    elif len(ini) == 1 or len(fin) == 1:
+        poner("vig_inicio", ini)
+        poner("vig_fin", fin)
+        for k in ("vig_inicio", "vig_fin"):
+            if k in campos:
+                campos[k]["aviso"] = "Solo encontré una de las dos fechas: revisala."
+
+    # Compañía: solo entre las que ella ya tiene cargadas.
+    hallazgos = []
+    for nombre in db.companias():
+        n = _sin_tilde(nombre).lower().strip()
+        if len(n) >= 3:
+            m = re.search(r"(?<![a-z0-9])" + re.escape(n) + r"(?![a-z0-9])", plano.lower())
+            if m:
+                hallazgos.append((m.start(), nombre))
+    hallazgos.sort()
+    if len(hallazgos) == 1:
+        campos["compania"] = {"valor": hallazgos[0][1], "fuente": "(nombre de la compañía en el documento)", "aviso": ""}
+    elif hallazgos:
+        alternativas["compania"] = [{"valor": h[1], "fuente": "(aparece en el documento)"} for h in hallazgos[:4]]
+    faltan = [k for k in ("asegurado", "dni", "nro_poliza", "patente", "compania", "vig_inicio", "vig_fin") if k not in campos]
+    dudosa = campos.pop("_vigencia_dudosa", None)
+    return {"ok": True, "campos": campos, "alternativas": alternativas, "faltan": faltan, "paginas": len(paginas),
+            "avisos": ([f"Las fechas de vigencia encontradas no tienen sentido ({dudosa['valor']}): no las cargué."] if dudosa else [])}
 
 
 # ------------------------------------------------------------------ exportar
@@ -1042,7 +1338,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "version": APP_VERSION, "update": _estado_update(),
                                     "config": cargar_config(), "respaldo": estado_respaldo(),
                                     "adjuntos": db.adjuntos_listar(), "archivos": info_archivos(), "papelera": db.papelera(),
-                                    "renovaciones": db.renovaciones()})
+                                    "renovaciones": db.renovaciones(), "porcentajes": db.porcentajes(), "cobros": db.cobros()})
         self._err("No encontrado", 404)
 
     def _auth(self):
@@ -1075,6 +1371,8 @@ class Handler(BaseHTTPRequestHandler):
                     pid, q.get("nombre", ["archivo"])[0], self.rfile, int(self.headers.get("Content-Length") or 0))})
             if ruta == "/api/import":
                 return self._send(200, importar_xlsx(self._body()))
+            if ruta == "/api/pdf/leer":
+                return self._send(200, leer_pdf(self._body()))
             d = self._json()
             if ruta == "/api/poliza":
                 datos, error = limpiar(d.get("datos") or {})
@@ -1082,7 +1380,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(error)
                 db.add_compania(datos["compania"])
                 pid = db.save(datos, d.get("id"))
+                if "pagada" in (d.get("datos") or {}):          # solo si cambió: así no se pisa la fecha de pago ni el porcentaje congelado
+                    actual = next((x for x in db.polizas() if x["id"] == pid), None)
+                    if actual is None or bool(actual.get("pagada")) != bool(d["datos"]["pagada"]):
+                        db.set_pago(pid, bool(d["datos"]["pagada"]))
                 return self._send(200, {"ok": True, "id": pid})
+            if ruta == "/api/poliza/pago":
+                if not db.set_pago(d.get("id"), bool(d.get("pagada")), d.get("fecha") or None):
+                    return self._err("No se encontró la póliza.")
+                return self._send(200, {"ok": True})
+            if ruta == "/api/compania/porcentaje":
+                if not db.set_porcentaje(d.get("nombre", ""), d.get("porcentaje")):
+                    return self._err("El porcentaje tiene que ser un número entre 0 y 100.")
+                return self._send(200, {"ok": True})
             if ruta == "/api/poliza/renovar":
                 ok, error = renovar_datos(d)
                 return self._send(200, {"ok": True}) if ok else self._err(error)
@@ -1215,7 +1525,31 @@ def comprobar_actualizacion():
         UPDATE.update(disponible=bool(sha), version=tag.lstrip("v"), url=url, sha=sha,
                       tam=int(exe.get("size") or 0), notas=(info.get("body") or "")[:600])
     except Exception as e:
-        UPDATE.update(error=str(e)[:120])
+        UPDATE.update(error=_causa_error_red(e))
+
+
+def _causa_error_red(e):
+    """Dice en palabras simples por qué no se pudo consultar (en vez de un «¿sin internet?» genérico)."""
+    if isinstance(e, urllib.error.HTTPError):
+        if e.code in (403, 429):
+            return "GitHub limitó las consultas desde esta red; se reintenta solo más tarde"
+        return f"el servidor de actualizaciones respondió con un error ({e.code})"
+    if isinstance(e, (TimeoutError, socket.timeout)) or "timed out" in str(e).lower():
+        return "la conexión tardó demasiado en responder"
+    if isinstance(e, urllib.error.URLError):
+        motivo = str(getattr(e, "reason", e)).lower()
+        if "certificate" in motivo or "ssl" in motivo:
+            return "no se pudo verificar la conexión segura (revisá la fecha y hora de la computadora o el antivirus)"
+        return "no hay conexión a internet"
+    return "no se pudo leer la respuesta del servidor de actualizaciones"
+
+
+def _hilo_actualizaciones():
+    """Mientras el programa está abierto, vuelve a buscar una versión nueva cada 2 horas."""
+    while True:
+        time.sleep(2 * 3600)
+        if not UPDATE.get("disponible"):
+            comprobar_actualizacion()
 
 
 def _salir():
@@ -1361,6 +1695,7 @@ def main():
     global VENTANA
     VENTANA = abrir_ventana(f"http://127.0.0.1:{PORT}/")
     threading.Timer(4.0, comprobar_actualizacion).start()
+    threading.Thread(target=_hilo_actualizaciones, daemon=True).start()
     threading.Thread(target=_hilo_respaldo, daemon=True).start()
     _vigilante(VENTANA)
 

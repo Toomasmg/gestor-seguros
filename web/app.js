@@ -31,6 +31,8 @@ const COLS = [
   { k: 'mios', t: 'MIOS' },
   { k: 'dni', t: 'DNI' },
   { k: 'nacimiento', t: 'Nacimiento' },
+  { k: 'prima', t: 'Valor' },
+  { k: 'pago', t: 'Pago', sort: 'pagada' },
 ];
 const VENC_COLS = [
   { k: 'estado', t: 'Estado' },
@@ -55,7 +57,7 @@ const ANUL_COLS = [
   { k: 'anulada_el', t: 'Anulada el' },
   { k: 'motivo_anulacion', t: 'Motivo' },
 ];
-const POR_DEFECTO_OCULTAS = ['vig_inicio', 'dni', 'nacimiento'];          // se pueden mostrar desde «Más opciones»
+const POR_DEFECTO_OCULTAS = ['vig_inicio', 'dni', 'nacimiento', 'prima', 'pago'];          // se pueden mostrar desde «Más opciones»
 const AUTO_SI_HAY_DATOS = ['email', 'celular', 'mios'];
 const GRUPOS_CERRADOS = new Set(['b:90', 'b:mas']);
 
@@ -169,6 +171,9 @@ async function cargar() {
   S.archivos = j.archivos;
   S.adjCuenta = {};
   S.adjuntos.forEach((a) => { S.adjCuenta[a.poliza_id] = (S.adjCuenta[a.poliza_id] || 0) + 1; });
+  S.porcentajes = j.porcentajes || {};
+  S.pctMap = Object.fromEntries(Object.entries(S.porcentajes).map(([n, v]) => [n.toLowerCase(), v]));
+  S.cobros = j.cobros || [];
   S.renov = {};
   (j.renovaciones || []).forEach((r) => { (S.renov[r.poliza_id] = S.renov[r.poliza_id] || []).push(r); });
   if (S.comp && !S.companias.some((c) => c.toLowerCase() === S.comp.toLowerCase())) S.comp = '';
@@ -277,6 +282,8 @@ function render() {
   const nn = $('#nav-n');
   nn.textContent = c.alertas;
   nn.hidden = !c.alertas;
+  const an = $('#alertas-n');
+  an.textContent = c.alertas; an.hidden = !c.alertas;
   const na = $('#nav-a');
   na.textContent = S.anuladas.length;
   na.hidden = !S.anuladas.length;
@@ -290,6 +297,7 @@ function render() {
   else if (S.page === 'venc') renderVenc(c);
   else if (S.page === 'anul') renderAnul();
   else if (S.page === 'rev') renderRev();
+  else if (S.page === 'com') renderCom();
   else renderComp();
   renderUpdate();
   const m = $('#msg');
@@ -299,7 +307,7 @@ function render() {
 
 function irA(page) {
   S.page = page;
-  ['polizas', 'venc', 'anul', 'rev', 'comp'].forEach((p) => { $('#page-' + p).hidden = p !== page; });
+  ['polizas', 'venc', 'anul', 'rev', 'com', 'comp'].forEach((p) => { $('#page-' + p).hidden = p !== page; });
   $$('.nav button').forEach((b) => (b.dataset.page === page ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
   if (page === 'venc' && !S.vsubElegido) S.vsub = contar().alertas ? 'alertas' : 'prox30';
   render();
@@ -317,6 +325,8 @@ function celda(p, k) {
     case 'mios': return p.mios ? `<span class="tag">${esc(p.mios)}</span>` : vacio;
     case 'nro_poliza': return p.nro_poliza ? `<span class="num">${esc(p.nro_poliza)}</span>` : vacio;
     case 'celular': return p.celular ? `<span class="num">${esc(p.celular)}</span>` : vacio;
+    case 'prima': return nv(p.prima) != null ? `<span class="num">${plata(nv(p.prima))}</span>` : vacio;
+    case 'pago': return nv(p.prima) == null && !p.pagada ? vacio : p.pagada ? '<span class="st vigente">Pagó</span>' : '<span class="st porvencer">Sin pagar</span>';
     case 'dni': return p.dni ? `<span class="num">${esc(fmtDNI(p.dni))}</span>` : vacio;
     case 'nacimiento': return p.nacimiento ? `<span class="num">${fmtFecha(p.nacimiento)}</span>` : vacio;
     case 'anulada_el': return p.anulada_el ? `<span class="num">${fmtFecha(p.anulada_el)}</span>` : vacio;
@@ -525,11 +535,12 @@ function renderComp() {
   $('#comp-list').innerHTML = S.companias.map((n) => `<tr>
       <td><span class="name">${esc(n)}</span></td>
       <td class="n">${cuenta[n.toLowerCase()] || 0}</td>
+      <td class="pct"><label class="sr-only" for="pct-${esc(n)}">Porcentaje de comisión de ${esc(n)}</label><input id="pct-${esc(n)}" class="pct-in" data-pct="${esc(n)}" inputmode="decimal" maxlength="6" autocomplete="off" placeholder="—" value="${esc(String(S.porcentajes[n] || '').replace('.', ','))}"><span aria-hidden="true">%</span></td>
       <td class="a"><span class="comp-acts">
         <button type="button" class="btn" data-comp-ver="${esc(n)}">Ver pólizas</button>
         <button type="button" class="btn" data-comp-rename="${esc(n)}">Renombrar</button>
         <button type="button" class="btn quiet-danger" data-comp-del="${esc(n)}">Quitar</button></span></td></tr>`).join('')
-    || '<tr><td colspan="3" class="muted" style="height:80px">Todavía no hay compañías. Agregá la primera arriba.</td></tr>';
+    || '<tr><td colspan="4" class="muted" style="height:80px">Todavía no hay compañías. Agregá la primera arriba.</td></tr>';
 }
 
 /* ---------- Confirmaciones ---------- */
@@ -591,6 +602,7 @@ function abrirFicha(id) {
         ${f('Compañía', esc(p.compania))}${f('N° de póliza', esc(p.nro_poliza), 'mono')}
         ${f('Inicio de vigencia', fmtFecha(p.vig_inicio), 'mono')}${f('Fin de vigencia', fmtFecha(p.vig_fin), 'mono')}
         ${p.mios ? f('MIOS', esc(p.mios)) : ''}</dl></section>
+      ${an ? '' : fichaCobro(p, f)}
       ${otras.length ? `<section class="fi-sec"><h3>Otras pólizas de este cliente <span class="n">· ${otras.length}</span></h3><ul class="otras">${otras.map((o) => `<li><button type="button" data-ficha="${o.id}">
         <span class="st ${o.est.k}">${esc(o.est.t)}</span><span class="ot">${esc([o.marca, o.modelo].filter(Boolean).join(' ') || o.tipo || 'Póliza')}${o.patente ? ' · ' + esc(o.patente) : ''}</span><small>${esc(o.compania || '')}</small></button></li>`).join('')}</ul></section>` : ''}
     </div>
@@ -618,11 +630,11 @@ function abrirFicha(id) {
 }
 
 /* ---------- Formulario ---------- */
-const CAMPOS_FORM = ['nro_poliza', 'asegurado', 'patente', 'tipo', 'marca', 'modelo', 'email', 'celular', 'compania', 'vig_inicio', 'vig_fin', 'mios', 'trato', 'dni', 'nacimiento'];
+const CAMPOS_FORM = ['nro_poliza', 'asegurado', 'patente', 'tipo', 'marca', 'modelo', 'email', 'celular', 'compania', 'vig_inicio', 'vig_fin', 'mios', 'trato', 'dni', 'nacimiento', 'prima'];
 const nombre = (p) => (p && p.asegurado) || '(sin nombre)';
 const FM = () => $('#form').elements;
 let formInicial = '';
-const formValores = () => JSON.stringify(CAMPOS_FORM.map((k) => FM()[k].value));
+const formValores = () => JSON.stringify([...CAMPOS_FORM.map((k) => FM()[k].value), FM().pagada.checked]);
 
 function setErr(k, msg) {
   const out = document.getElementById('e-' + k);
@@ -642,6 +654,7 @@ function validarCampo(k) {
   const v = el.value.trim();
   if (k === 'email') setAviso(k, v && !el.checkValidity() ? 'Parece incompleto, pero se guarda igual.' : '');
   if (k === 'dni') { const n = v.replace(/\D/g, ''); setAviso(k, v && (n.length < 7 || n.length > 9) ? 'Un DNI suele tener 7 u 8 números. Se guarda igual.' : ''); }
+  if (k === 'prima') setAviso(k, v && nv(parseAR(v)) == null ? 'No entiendo ese valor. Escribilo como 125000 o 125.000,50.' : '');
   if (k === 'nacimiento') setAviso(k, v && (v > toISO(hoy()) || v < '1900-01-01') ? 'Revisá la fecha: parece incorrecta. Se guarda igual.' : '');
   if (k === 'vig_fin' || k === 'vig_inicio') {
     const a = FM().vig_inicio.value, b = FM().vig_fin.value;
@@ -661,12 +674,16 @@ function pistaVigencia() {
     : `Vigente: vence en ${dd(d)}. La alerta salta ${ALERTA} días antes.`;
 }
 
-function abrirForm(id = null) {
+function abrirForm(id = null, desdePdf = null) {
   S.editId = id;
   const p = id ? S.polizas.find((x) => x.id === id) : null;
+  limpiarPdfForm();
   $('#form-title').textContent = p ? 'Editar póliza' : 'Nueva póliza';
   $('#form-err').textContent = '';
   CAMPOS_FORM.forEach((k) => { FM()[k].value = p ? (p[k] || '') : ''; setErr(k, ''); });
+  FM().prima.value = p && p.prima ? String(p.prima).replace('.', ',') : '';
+  FM().pagada.checked = !!(p && p.pagada);
+  if (desdePdf) aplicarPdf(desdePdf);
   pistaVigencia();
   formInicial = formValores();
   $('#dlg-form').showModal();
@@ -676,12 +693,15 @@ async function cerrarForm() {
     const ok = await confirmar({ titulo: '¿Descartar los cambios?', msg: 'Hay datos sin guardar en esta póliza.', ok: 'Descartar', peligro: true });
     if (!ok) return;
   }
+  limpiarPdfForm();
   $('#dlg-form').close();
 }
 async function guardarForm(ev) {
   ev.preventDefault();
   const datos = Object.fromEntries(CAMPOS_FORM.map((k) => [k, FM()[k].value.trim()]));
-  if (!CAMPOS_FORM.some((k) => datos[k])) {
+  const conValor = CAMPOS_FORM.some((k) => datos[k]);
+  datos.pagada = FM().pagada.checked;
+  if (!conValor) {
     $('#form-err').textContent = 'Completá al menos un dato para guardar la póliza.';
     FM().asegurado.focus();
     return;
@@ -691,8 +711,10 @@ async function guardarForm(ev) {
   btn.disabled = true;
   try {
     const nueva = !S.editId;
-    await api('/api/poliza', { id: S.editId, datos });
+    const rg = await api('/api/poliza', { id: S.editId, datos });
+    if (S.pdfPendiente && !S.editId) await adjuntarPdf(rg.id);
     formInicial = formValores();
+    limpiarPdfForm();
     $('#dlg-form').close();
     await cargar();
     say('ok', `${nueva ? 'Póliza creada' : 'Póliza actualizada'}: ${[datos.asegurado, datos.compania].filter(Boolean).join(' · ') || 'sin datos de identificación'}`);
@@ -1323,6 +1345,7 @@ function eventosConfig() {
   $('#fi-renovar').addEventListener('click', () => abrirRenovar(S.fichaId));
   $('#fi-body').addEventListener('click', (e) => {
     if (e.target.closest('[data-wa-ficha]')) abrirWA(S.fichaId);
+    const pg = e.target.closest('[data-pago-ficha]'); if (pg) cambiarPago(S.fichaId, pg.dataset.pagoFicha === '1', true);
     const o = e.target.closest('[data-ficha]'); if (o) abrirFicha(Number(o.dataset.ficha));
   });
   $('#form-renovar').addEventListener('submit', confirmarRenovar);
@@ -1378,6 +1401,145 @@ async function buscarActualizacion() {
   } catch (e) { avisarUpdate('warn', e.message); }
 }
 
+/* ---------- Comisiones y cobros ---------- */
+const nv = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+const plata = (n) => '$ ' + n.toLocaleString('es-AR', { maximumFractionDigits: 2 });
+const pctTxt = (n) => String(n).replace('.', ',') + '%';
+function parseAR(v) {
+  let s = String(v ?? '').replace(/[\s$%]|ARS/gi, '');
+  if (!s || !/^\d[\d.,]*$/.test(s)) return null;
+  if (s.includes(',') && s.includes('.')) s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  else if (s.includes(',')) s = s.split(',').length === 2 ? s.replace(',', '.') : s.replace(/,/g, '');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+const pctCompania = (nombre) => nv(S.pctMap[String(nombre || '').toLowerCase()]);
+/* Un «período» es cada vez que el cliente tiene que pagar: el actual de cada póliza y los anteriores (historial de renovaciones).
+   Lo ya pagado conserva el porcentaje que valía cuando se pagó; lo pendiente usa el porcentaje de hoy. */
+function armarPeriodo(x) {
+  const prima = nv(x.prima), pagada = !!x.pagada;
+  const congelado = pagada ? nv(x.pct_cobrado) : null;
+  const pct = congelado != null ? congelado : pctCompania(x.compania);
+  return { ...x, prima, pagada, pct, comision: prima != null && pct != null ? prima * pct / 100 : null, mes: String(x.inicio || x.pagada_el || x.fin || '').slice(0, 7) };
+}
+function periodosCobro() {
+  const por = Object.fromEntries(S.polizas.map((p) => [p.id, p]));
+  const out = S.polizas.map((p) => armarPeriodo({ id: p.id, actual: true, asegurado: p.asegurado, compania: p.compania, inicio: p.vig_inicio, fin: p.vig_fin, prima: p.prima, pagada: p.pagada, pagada_el: p.pagada_el, pct_cobrado: p.pct_cobrado }));
+  S.cobros.forEach((c) => { const p = por[c.poliza_id]; if (p) out.push(armarPeriodo({ id: p.id, actual: false, asegurado: p.asegurado, compania: p.compania, inicio: c.inicio, fin: c.fin, prima: c.prima, pagada: c.pagada, pagada_el: c.pagada_el, pct_cobrado: c.pct_cobrado })); });
+  return out;
+}
+const mesTxt = (m) => { const [y, mm] = m.split('-').map(Number); const t = new Date(y, mm - 1, 1).toLocaleDateString('es-AR', { month: 'long', year: 'numeric' }); return t.charAt(0).toUpperCase() + t.slice(1); };
+function renderCom() {
+  const per = periodosCobro();
+  const meses = [...new Set(per.map((x) => x.mes).filter(Boolean))].sort().reverse();
+  if (S.comMes === undefined || (S.comMes !== 'todos' && !meses.includes(S.comMes))) S.comMes = meses.includes(toISO(hoy()).slice(0, 7)) ? toISO(hoy()).slice(0, 7) : 'todos';
+  const sel = S.comMes, enSel = (x) => sel === 'todos' || x.mes === sel;
+  const filas = per.filter((x) => enSel(x) && (x.prima != null || x.pagada));
+  const sinValor = per.filter((x) => enSel(x) && x.actual && x.prima == null && !x.pagada).length;
+  const suma = (arr) => arr.reduce((s, x) => s + (x.comision || 0), 0);
+  const pag = filas.filter((x) => x.pagada), pend = filas.filter((x) => !x.pagada);
+  const sinPct = [...new Set(filas.filter((x) => x.pct == null).map((x) => x.compania || '(sin compañía)'))];
+  const aviso = [
+    sinPct.length ? `<p class="com-aviso">Falta cargar el porcentaje de <b>${sinPct.map(esc).join(', ')}</b> (sección Compañías). Esas pólizas no entran en las sumas.</p>` : '',
+    sinValor ? `<p class="com-aviso">${sinValor} póliza${sinValor === 1 ? '' : 's'} de este período no ${sinValor === 1 ? 'tiene' : 'tienen'} el valor cargado: no ${sinValor === 1 ? 'entra' : 'entran'} en las sumas.</p>` : '',
+  ].join('');
+  const grupos = {};
+  filas.forEach((x) => { const k = x.compania || '(sin compañía)'; const g = (grupos[k] = grupos[k] || { n: 0, prima: 0, pag: 0, pend: 0 }); g.n++; g.prima += x.prima || 0; if (x.pagada) g.pag += x.comision || 0; else g.pend += x.comision || 0; });
+  const orden = [...filas].sort((a, b) => (a.pagada - b.pagada) || String(b.inicio || '').localeCompare(String(a.inicio || '')) || cmp(a.asegurado, b.asegurado)).slice(0, 400);
+  $('#com-body').innerHTML = `
+    <div class="com-bar"><label for="com-mes">Período</label>
+      <select id="com-mes"><option value="todos"${sel === 'todos' ? ' selected' : ''}>Todos los meses</option>${meses.map((m) => `<option value="${m}"${m === sel ? ' selected' : ''}>${esc(mesTxt(m))}</option>`).join('')}</select>
+      <span class="muted">Se cuenta por el mes en que empieza cada período de la póliza.</span></div>
+    <div class="com-cards">
+      <div class="com-card ok"><span>Ya cobrada</span><b>${plata(suma(pag))}</b><small>${pag.length} póliza${pag.length === 1 ? '' : 's'} paga${pag.length === 1 ? '' : 's'}</small></div>
+      <div class="com-card warn"><span>Sin pagar todavía</span><b>${plata(suma(pend))}</b><small>${pend.length} póliza${pend.length === 1 ? '' : 's'}: si no pagan, no la cobrás</small></div>
+      <div class="com-card"><span>Total si pagan todos</span><b>${plata(suma(filas))}</b><small>${filas.length} en total</small></div>
+    </div>
+    ${aviso}
+    ${filas.length ? `<h2 class="com-h">Por compañía</h2>
+    <div class="card"><table class="com-table"><thead><tr><th>Compañía</th><th class="r">Pólizas</th><th class="r">Valor total</th><th class="r">%</th><th class="r">Ya cobrada</th><th class="r">Sin pagar</th></tr></thead><tbody>
+      ${Object.entries(grupos).sort((a, b) => cmp(a[0], b[0])).map(([n, g]) => { const pc = pctCompania(n); return `<tr><td><span class="name">${esc(n)}</span></td><td class="r">${g.n}</td><td class="r">${plata(g.prima)}</td><td class="r">${pc != null ? pctTxt(pc) : '<span class="muted">falta</span>'}</td><td class="r">${plata(g.pag)}</td><td class="r">${plata(g.pend)}</td></tr>`; }).join('')}
+    </tbody></table></div>
+    <h2 class="com-h">Detalle</h2>
+    <div class="card"><table class="com-table"><thead><tr><th>Asegurado</th><th>Compañía</th><th>Desde</th><th class="r">Valor</th><th class="r">%</th><th class="r">Comisión</th><th>Pago</th><th><span class="sr-only">Acción</span></th></tr></thead><tbody>
+      ${orden.map((x) => `<tr><td><span class="name">${esc(x.asegurado || '(sin nombre)')}</span></td><td>${esc(x.compania || '—')}</td><td class="num">${x.inicio ? fmtFecha(x.inicio) : '—'}</td><td class="r">${x.prima != null ? plata(x.prima) : '—'}</td><td class="r">${x.pct != null ? pctTxt(x.pct) : '—'}</td><td class="r">${x.comision != null ? plata(x.comision) : '—'}</td>
+        <td>${x.pagada ? `<span class="st vigente">Pagó${x.pagada_el ? ' · ' + fmtFecha(x.pagada_el) : ''}</span>` : '<span class="st porvencer">Sin pagar</span>'}</td>
+        <td class="a">${x.actual ? `<button type="button" class="btn${x.pagada ? '' : ' solid'}" data-pago="${x.id}" data-v="${x.pagada ? 0 : 1}">${x.pagada ? 'Marcar sin pagar' : 'Marcar pagada'}</button>` : '<span class="muted">período anterior</span>'}</td></tr>`).join('')}
+    </tbody></table></div>` : `<div class="empty-com"><b>Todavía no hay valores cargados${sel === 'todos' ? '' : ' en este período'}.</b><p>Cargá el porcentaje de cada compañía en <u>Compañías</u> y el valor de cada póliza al crearla o editarla. Acá vas a ver cuánto te corresponde y qué falta cobrar.</p></div>`}`;
+}
+function fichaCobro(p, f) {
+  const x = armarPeriodo({ actual: true, compania: p.compania, prima: p.prima, pagada: p.pagada, pagada_el: p.pagada_el, pct_cobrado: p.pct_cobrado });
+  const completo = x.comision != null;
+  const com = x.prima == null ? 'Cargá el valor de la póliza' : x.pct == null ? `Falta el porcentaje${p.compania ? ' de ' + esc(p.compania) : ''} (en Compañías)` : `${plata(x.comision)} <span class="muted">· ${pctTxt(x.pct)}</span>`;
+  return `<section class="fi-sec"><h3>Cobro</h3><dl class="fi-grid">
+    ${f('Valor de la póliza', x.prima != null && plata(x.prima), 'mono')}
+    <div><dt>Tu comisión</dt><dd class="${completo ? 'mono' : 'vacio'}">${com}</dd></div>
+    <div><dt>Pago del cliente</dt><dd>${x.pagada ? `<span class="st vigente">Pagó${p.pagada_el ? ' el ' + fmtFecha(p.pagada_el) : ''}</span>` : '<span class="st porvencer">Todavía no pagó</span>'}</dd></div></dl>
+    <button type="button" class="btn${x.pagada ? '' : ' solid'}" data-pago-ficha="${x.pagada ? 0 : 1}" style="margin-top:12px">${x.pagada ? 'Marcar como NO pagada' : 'Marcar como pagada'}</button></section>`;
+}
+async function cambiarPago(id, pagada, deFicha = false) {
+  try {
+    await api('/api/poliza/pago', { id, pagada });
+    await cargar();
+    if (deFicha) abrirFicha(id);
+    say('ok', pagada ? 'Marcada como pagada.' : 'Marcada como sin pagar.');
+  } catch (e) { falla(e); }
+}
+
+/* ---------- Cargar una póliza desde un PDF (el programa propone; ella revisa y confirma) ---------- */
+const ROTULO_PDF = { asegurado: 'Asegurado', dni: 'DNI', nro_poliza: 'N° de póliza', patente: 'Patente', compania: 'Compañía', vig_inicio: 'Inicio de vigencia', vig_fin: 'Fin de vigencia', email: 'E-mail', celular: 'Celular', nacimiento: 'Nacimiento' };
+function marcarLeido(k, fuente, aviso = '') {
+  const el = FM()[k];
+  const campo = el.closest('.field');
+  campo.classList.add('leido');
+  campo.classList.toggle('dudoso', !!aviso);
+  campo.querySelectorAll('.leido-t').forEach((n) => n.remove());
+  el.insertAdjacentHTML('afterend', `<small class="leido-t" title="${esc(fuente)}">${aviso ? esc(aviso) : 'Leído del PDF: revisalo'}</small>`);
+}
+function limpiarPdfForm() {
+  if (S.pdfPendiente) URL.revokeObjectURL(S.pdfPendiente.url);
+  S.pdfPendiente = null;
+  $$('#form .field.leido').forEach((n) => n.classList.remove('leido', 'dudoso'));
+  $$('#form .leido-t, #form .alts').forEach((n) => n.remove());
+  const a = $('#pdf-aviso'); a.hidden = true; a.innerHTML = '';
+}
+function aplicarPdf({ r, file }) {
+  S.pdfPendiente = { file, url: URL.createObjectURL(file) };
+  Object.entries(r.campos || {}).forEach(([k, c]) => { if (FM()[k]) { FM()[k].value = c.valor; marcarLeido(k, c.fuente, c.aviso); } });
+  Object.entries(r.alternativas || {}).forEach(([k, arr]) => {
+    if (!FM()[k]) return;
+    FM()[k].closest('.field').insertAdjacentHTML('beforeend', `<div class="alts"><span>Encontré más de una opción, elegí:</span>${arr.map((o) => `<button type="button" class="chip" data-alt-campo="${k}" data-alt-val="${esc(o.valor)}" title="${esc(o.fuente)}">${esc(o.valor)}</button>`).join('')}</div>`);
+  });
+  const faltan = (r.faltan || []).filter((k) => !(r.alternativas || {})[k]).map((k) => ROTULO_PDF[k]).filter(Boolean);
+  const elegir = Object.keys(r.alternativas || {}).map((k) => ROTULO_PDF[k]).filter(Boolean);
+  $('#pdf-aviso').hidden = false;
+  $('#pdf-aviso').innerHTML = `<b>Datos leídos de «${esc(file.name)}»</b>
+    <p>Son <b>propuestas</b>: comparalas con el PDF antes de guardar. Lo que no se pudo leer con seguridad quedó vacío.</p>
+    ${elegir.length ? `<p>Para elegir vos: <b>${elegir.join(', ')}</b>.</p>` : ''}${faltan.length ? `<p>No encontré: ${faltan.join(', ')}.</p>` : ''}
+    ${(r.avisos || []).map((t) => `<p class="mal">${esc(t)}</p>`).join('')}
+    <p><a href="${S.pdfPendiente.url}" target="_blank" rel="noopener">Abrir el PDF para comparar</a> · Al guardar, el PDF se adjunta a la póliza.</p>`;
+}
+async function leerPdf(ev) {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  if (file.size > 24e6) { say('warn', 'Ese PDF es demasiado grande (más de 24 MB).'); return; }
+  say('ok', 'Leyendo el PDF…', 20000);
+  try {
+    const r = await api('/api/pdf/leer', file, { raw: true });
+    if (!r.ok) { say('warn', r.error || 'No se pudo leer el PDF.', 12000); return; }
+    abrirForm(null, { r, file });
+    say('ok', 'Revisá los datos antes de guardar: el programa solo los propone.', 12000);
+  } catch (e) { falla(e); }
+}
+async function adjuntarPdf(pid) {
+  const f = S.pdfPendiente.file;
+  try {
+    await fetch(`/api/adjuntos/subir?poliza=${pid}&nombre=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'X-Token': TOKEN }, body: f });
+  } catch { say('warn', 'La póliza se guardó, pero no se pudo adjuntar el PDF. Adjuntalo desde la ficha.'); }
+}
+
 /* ---------- Compañías ---------- */
 async function compAgregar(ev) {
   ev.preventDefault();
@@ -1420,7 +1582,7 @@ async function guardarRenombre(ev) {
 /* ---------- Aviso al abrir ---------- */
 function abrirAlertas() {
   const lista = S.polizas.filter((p) => ['porvencer', 'vencida'].includes(p.est.k)).sort((a, b) => a.dias - b.dias);
-  if (!lista.length) return;
+  if (!lista.length) { say('ok', `No hay pólizas vencidas ni que venzan en los próximos ${ALERTA} días.`); return; }
   const n = lista.length;
   $('#al-sub').textContent = `${n} póliza${n === 1 ? ' vencida o que vence' : 's vencidas o que vencen'} en ${ALERTA} días o menos.`;
   $('#al-list').innerHTML = lista.slice(0, 4).map((p) => `<li class="al-item">
@@ -1498,6 +1660,24 @@ function eventos() {
   $$('.nav button').forEach((b) => b.addEventListener('click', () => irA(b.dataset.page)));
   document.addEventListener('click', (e) => { const l = e.target.closest('[data-ir]'); if (l) irA(l.dataset.ir); });
   $('#btn-nueva').addEventListener('click', () => abrirForm());
+  $('#btn-alertas').addEventListener('click', abrirAlertas);
+  $('#btn-pdf').addEventListener('click', () => $('#pdf-input').click());
+  $('#pdf-input').addEventListener('change', leerPdf);
+  $('#form').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-alt-campo]');
+    if (!a) return;
+    FM()[a.dataset.altCampo].value = a.dataset.altVal;
+    marcarLeido(a.dataset.altCampo, 'Elegido por vos entre las opciones del PDF');
+    a.closest('.alts').remove();
+    pistaVigencia();
+  });
+  $('#com-body').addEventListener('change', (e) => { if (e.target.id === 'com-mes') { S.comMes = e.target.value; renderCom(); } });
+  $('#com-body').addEventListener('click', (e) => { const b = e.target.closest('[data-pago]'); if (b) cambiarPago(Number(b.dataset.pago), b.dataset.v === '1'); });
+  $('#comp-list').addEventListener('change', async (e) => {
+    const i = e.target.closest('[data-pct]'); if (!i) return;
+    try { await api('/api/compania/porcentaje', { nombre: i.dataset.pct, porcentaje: i.value.trim() }); await cargar(); say('ok', i.value.trim() ? `Comisión de ${i.dataset.pct}: ${i.value.trim()}%` : `Se quitó el porcentaje de ${i.dataset.pct}.`); }
+    catch (er) { falla(er); await cargar(); }
+  });
 
   // pólizas: vistas, filtros y búsqueda
   $$('#page-polizas .views button').forEach((b) => b.addEventListener('click', () => { S.vista = b.dataset.vista; store.set('vista3', S.vista); render(); }));
@@ -1671,6 +1851,7 @@ function eventos() {
   ping();
   setInterval(ping, 10000);
   // la comprobación de actualizaciones corre en segundo plano en el programa; se consulta un rato después de abrir
+  setInterval(async () => { try { const s = await api('/api/state'); S.update = s.update; renderUpdate(); } catch { /* sin conexión */ } }, 600000);
   for (const ms of [9000, 45000]) setTimeout(async () => { try { const s = await api('/api/state'); S.update = s.update; renderUpdate(); } catch { /* sin conexión */ } }, ms);
   addEventListener('pagehide', () => { try { fetch('/api/bye', { method: 'POST', keepalive: true, headers: { 'X-Token': TOKEN } }); } catch { /* cierre */ } });
 }
@@ -1684,9 +1865,6 @@ function eventos() {
   try {
     await cargar();
     if (S.respaldo && S.respaldo.error) say('warn', S.respaldo.error, 25000);
-    let yaAvisado = false;
-    try { yaAvisado = sessionStorage.getItem('gs.aviso') === '1'; sessionStorage.setItem('gs.aviso', '1'); } catch { /* sin storage */ }
-    if (!yaAvisado) abrirAlertas();
   } catch (e) {
     say('err', 'No se pudieron cargar los datos: ' + e.message);
   }

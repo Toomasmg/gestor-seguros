@@ -597,3 +597,47 @@ dialog.drawer[open] { height: auto; max-height: 92vh; width: min(680px, 96vw); m
 .rev-m { margin: 0; color: var(--warn); font-size: 14px; font-weight: 500; }
 .rev-o { margin: 0; color: var(--muted); font-size: 13.5px; }
 .rev-o .link { font-size: 13.5px; font-weight: 600; }
+
+/* ================= Comisiones, porcentajes y lectura de PDF ================= */
+.comp-table td.pct { width: 150px; max-width: none; overflow: visible; text-overflow: clip; text-align: right; white-space: nowrap; }
+.pct-in { width: 78px; height: 38px; padding: 0 10px; text-align: right; font: 500 15px var(--mono); color: var(--paper); background: var(--bg); border: 1px solid var(--line-2); border-radius: 8px; }
+.pct-in:hover { border-color: var(--muted); }
+.pct-in:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.pct span { margin-left: 6px; color: var(--muted); }
+.com-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 4px 0 0; }
+.com-bar label { font-weight: 500; color: var(--paper); }
+.com-bar select { height: 42px; padding: 0 36px 0 14px; color: var(--paper); background: var(--panel); border: 1px solid var(--line-2); border-radius: 9px; font: 500 15px var(--sans, inherit); }
+.com-bar select:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.com-bar .muted { font-size: 13px; }
+.com-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 20px 0 8px; }
+.com-card { display: flex; flex-direction: column; gap: 6px; padding: 20px 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.com-card span { font-size: 13px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.com-card b { font: 600 28px/1.15 var(--mono); color: var(--paper); }
+.com-card.ok b { color: var(--ok); } .com-card.warn b { color: var(--warn); }
+.com-card small { color: var(--muted); font-size: 13.5px; }
+.com-aviso { margin: 10px 0 0; color: var(--warn); font-size: 14px; }
+.com-h { margin: 30px 0 12px; font: 600 18px var(--serif); color: var(--paper); }
+.com-table { width: 100%; border-collapse: collapse; }
+.com-table th { padding: 12px 16px; text-align: left; font-size: 12.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+.com-table td { padding: 13px 16px; border-bottom: 1px solid var(--line); font-size: 14.5px; }
+.com-table tbody tr:last-child td { border-bottom: 0; }
+.com-table .r { text-align: right; font-variant-numeric: tabular-nums; }
+.com-table td.a { text-align: right; white-space: nowrap; }
+.com-table .name { font-weight: 600; color: var(--paper); }
+#com-body .card { overflow-x: auto; }
+.empty-com { margin-top: 28px; padding: 44px 24px; text-align: center; color: var(--muted); border: 1px dashed var(--line-2); border-radius: 12px; }
+.empty-com b { color: var(--paper); font-size: 17px; } .empty-com p { margin: 8px auto 0; max-width: 56ch; }
+.pago-chk { margin-top: 33px; }
+.field .hint { color: var(--muted); font-size: 13px; }
+.pdf-aviso { flex: none; margin: 16px 28px 0; padding: 14px 16px; font-size: 14px; color: var(--text); background: rgba(216, 169, 58, .08); border: 1px solid var(--gold); border-radius: 10px; }
+.pdf-aviso b { color: var(--paper); } .pdf-aviso p { margin: 6px 0 0; } .pdf-aviso .mal { color: var(--bad); }
+.pdf-aviso a { color: var(--gold-2); text-underline-offset: 3px; }
+.field.leido input { border-color: var(--gold); }
+.field.leido.dudoso input { border-color: var(--warn); }
+.leido-t { color: var(--gold-2); font-size: 12.5px; }
+.field.dudoso .leido-t { color: var(--warn); }
+.alts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.chip { height: 30px; padding: 0 12px; color: var(--paper); background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 999px; cursor: pointer; }
+.chip:hover { border-color: var(--gold); }
+@media (max-width: 900px) { .com-cards { grid-template-columns: 1fr; } .pago-chk { margin-top: 4px; } }
+.alertas-n { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; margin-left: 2px; font: 700 12px var(--mono); color: #1a1006; background: var(--warn); border-radius: 999px; }
